@@ -111,20 +111,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         showDialog<void>(
           context: context,
           barrierDismissible: false,
-          builder: (_) => TipDialog(
-            driverName: vm.ratingDriverName,
-            onSubmit: (tipAmount) {
-              Navigator.of(context).pop();
-              vm.submitTip(tipAmount);
-              _showingTipDialog = false;
-            },
-            onSkip: () {
-              Navigator.of(context).pop();
-              vm.dismissTipDialog();
-              _showingTipDialog = false;
-            },
+          builder: (dialogContext) => ListenableBuilder(
+            listenable: vm,
+            builder: (context, __) => TipDialog(
+              driverName: vm.ratingDriverName,
+              isSubmitting: vm.isSubmittingTip,
+              errorMessage: vm.tipError,
+              onSubmit: (tipAmount) async {
+                final ok = await vm.submitTip(tipAmount);
+                if (ok && dialogContext.mounted) {
+                  Navigator.of(dialogContext).pop();
+                }
+                // On failure, keep dialog open so the user can retry or skip.
+              },
+              onSkip: vm.isSubmittingTip
+                  ? null
+                  : () {
+                      vm.dismissTipDialog();
+                      Navigator.of(dialogContext).pop();
+                    },
+            ),
           ),
-        ).then((_) => _showingTipDialog = false);
+        ).then((_) {
+          _showingTipDialog = false;
+          if (mounted) setState(() {});
+        });
       });
     }
 

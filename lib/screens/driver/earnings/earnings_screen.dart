@@ -100,7 +100,13 @@ class EarningsScreen extends StatelessWidget {
   }
 
   Widget _tripCard(BuildContext context, trip) {
-    final fmt = DateFormat('EEE, MMM d • h:mm a');
+    final fmt = DateFormat('EEE, MMM d ? h:mm a');
+    final tip = (trip.tipAmount ?? 0.0) as double;
+    final tipStatus = trip.tipStatus as String?;
+    final tipPaid = tipStatus == 'succeeded' || (tipStatus == null && tip > 0);
+    final fareEarnings = FareCalculationService.driverEarnings(trip.fare);
+    final total = fareEarnings + (tipPaid ? tip : 0.0);
+
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: ListTile(
@@ -111,10 +117,11 @@ class EarningsScreen extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
         ),
         subtitle: Text(
-          '${fmt.format(trip.createdAt)} • ${(trip.distance).toStringAsFixed(1)} mi',
+          '${fmt.format(trip.createdAt)} ? ${(trip.distance).toStringAsFixed(1)} mi'
+          '${tipPaid ? ' ? Tip \$${tip.toStringAsFixed(2)}' : ''}',
         ),
         trailing: Text(
-          '\$${FareCalculationService.driverEarnings(trip.fare).toStringAsFixed(2)}',
+          '\$${total.toStringAsFixed(2)}',
           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
         ),
       ),

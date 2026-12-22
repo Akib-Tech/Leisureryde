@@ -74,9 +74,17 @@ class EarningsViewModel extends ChangeNotifier {
       _totalTrips = completed.docs.length;
       _totalEarnings = completed.docs.fold(
         0.0,
-        (sum, doc) => sum + FareCalculationService.driverEarnings(
-          (doc['fare'] as num?)?.toDouble() ?? 0.0,
-        ),
+        (runningTotal, doc) {
+          final fare = (doc['fare'] as num?)?.toDouble() ?? 0.0;
+          final tip = (doc['tipAmount'] as num?)?.toDouble() ?? 0.0;
+          final tipStatus = doc['tipStatus'] as String?;
+          final tipPaid =
+              tipStatus == 'succeeded' || (tipStatus == null && tip > 0);
+          // Platform fee applies to fare only; tips go 100% to the driver.
+          return runningTotal +
+              FareCalculationService.driverEarnings(fare) +
+              (tipPaid ? tip : 0.0);
+        },
       );
 
       // Simple hours logic — based on driver's last online entry

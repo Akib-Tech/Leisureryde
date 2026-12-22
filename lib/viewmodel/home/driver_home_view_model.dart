@@ -674,9 +674,16 @@ class DriverHomeViewModel extends ChangeNotifier {
     try {
       final docs = await _databaseService.getTodaysTripsStream(_driverProfile!.uid).first;
       _todayTrips = docs.length;
-       _todayEarnings = docs.fold(0.0, (sum, doc) {
+      _todayEarnings = docs.fold(0.0, (runningTotal, doc) {
         final fare = _parseFare(doc['fare']);
-        return sum + FareCalculationService.driverEarnings(fare);
+        final tip = (doc['tipAmount'] as num?)?.toDouble() ?? 0.0;
+        final tipStatus = doc['tipStatus'] as String?;
+        final tipPaid =
+            tipStatus == 'succeeded' || (tipStatus == null && tip > 0);
+        // Platform fee applies to fare only; tips go 100% to the driver.
+        return runningTotal +
+            FareCalculationService.driverEarnings(fare) +
+            (tipPaid ? tip : 0.0);
       });
       
       final lastOnlineTimestamp = _driverProfile!.lastWentOnlineAt;

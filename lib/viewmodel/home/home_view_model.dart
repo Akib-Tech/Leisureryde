@@ -20,6 +20,7 @@ import 'package:leisureryde/viewmodel/maps/maps_viewmodel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../screens/user/payment/stripe_checkout.dart';
+import '../../services/payment_service.dart';
 import '../payment/payment.dart';
 
 enum HomeStep {
@@ -102,9 +103,13 @@ class HomeViewModel extends ChangeNotifier {
   DateTime? _scheduledDateTime;
   DateTime? get scheduledDateTime => _scheduledDateTime;
 
-  // Tip state — shown first after trip completes, before rating
+  // Tip state - shown first after trip completes, before rating
   bool _showTipDialog = false;
   bool get showTipDialog => _showTipDialog;
+  bool _isSubmittingTip = false;
+  bool get isSubmittingTip => _isSubmittingTip;
+  String? _tipError;
+  String? get tipError => _tipError;
 
   // Rating state — set after the trip completes
   bool _showRatingDialog = false;
@@ -765,27 +770,48 @@ void _refindDriver(rideId) async {
     notifyListeners();
   }
 
-  /// Called when the user submits a tip or presses "No thanks".
-  /// Always transitions to the rating dialog afterward.
-  Future<void> submitTip(double tipAmount) async {
-    if (_ratingRideId != null && tipAmount > 0) {
-      try {
-        await _rideService.submitTip(
-            rideId: _ratingRideId!, tipAmount: tipAmount);
-      } catch (e) {
-        debugPrint("HomeViewModel: Failed to submit tip: $e");
-      }
-    }
-    _showTipDialog = false;
-    // Always follow with rating dialog
-    if (_ratingRideId != null) {
-      _showRatingDialog = true;
-    }
+  /// Charges the tip off-session (no card re-entry) via Cloud Function, then proceeds to rating.
+  /// Returns true on success (or already tipped) so the UI can close the dialog.
+  Future<bool> submitTip(double tipAmount) async {
+    if (_isSubmittingTip) return false;
+    if (_ratingRideId == null || tipAmount <= 0) return false;
+    _isSubmittingTip = true;
+    _tipError = null;
     notifyListeners();
+    try {
+      final result = await locator<PaymentService>().chargeRideTip(
+        rideId: _ratingRideId!,
+        tipAmount: tipAmount,
+      );
+      final status = result['status'] as String?;
+      if (status == 'succeeded' || status == 'already_tipped') {
+        _showTipDialog = false;
+        _tipError = null;
+        _showRatingDialog = true; // always follow with rating
+        return true;
+      }
+      if (status == 'requires_action') {
+        _tipError = 'Your bank requires extra confirmation for this tip. Please try again later.';
+      } else {
+        _tipError = 'Tip could not be completed (status: ${status ?? 'unknown'}).';
+      }
+      return false;
+    } catch (e) {
+      debugPrint("HomeViewModel: Failed to submit tip: $e");
+      final msg = e.toString();
+      _tipError = msg.contains('No saved card')
+          ? 'No saved card is available for tipping.'
+          : 'Could not process tip. Please try again.';
+      return false;
+    } finally {
+      _isSubmittingTip = false;
+      notifyListeners();
+    }
   }
 
   void dismissTipDialog() {
     _showTipDialog = false;
+    _tipError = null;
     if (_ratingRideId != null) {
       _showRatingDialog = true;
     }

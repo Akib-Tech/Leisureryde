@@ -3,13 +3,17 @@ import 'package:flutter/material.dart';
 class TipDialog extends StatefulWidget {
   final String? driverName;
   final void Function(double tipAmount) onSubmit;
-  final VoidCallback onSkip;
+  final VoidCallback? onSkip;
+  final bool isSubmitting;
+  final String? errorMessage;
 
   const TipDialog({
     super.key,
     required this.driverName,
     required this.onSubmit,
     required this.onSkip,
+    this.isSubmitting = false,
+    this.errorMessage,
   });
 
   @override
@@ -39,6 +43,7 @@ class _TipDialogState extends State<TipDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final canSubmit = !widget.isSubmitting && _effectiveTip != null && _effectiveTip! > 0;
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: SingleChildScrollView(
@@ -78,11 +83,13 @@ class _TipDialogState extends State<TipDialog> {
                 children: _presets.map((amount) {
                   final isSelected = !_isCustom && _selectedTip == amount;
                   return GestureDetector(
-                    onTap: () => setState(() {
-                      _selectedTip = amount;
-                      _isCustom = false;
-                      _customController.clear();
-                    }),
+                    onTap: widget.isSubmitting
+                        ? null
+                        : () => setState(() {
+                              _selectedTip = amount;
+                              _isCustom = false;
+                              _customController.clear();
+                            }),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 150),
                       width: 62,
@@ -116,6 +123,7 @@ class _TipDialogState extends State<TipDialog> {
               // Custom tip field
               TextField(
                 controller: _customController,
+                enabled: !widget.isSubmitting,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
                 decoration: InputDecoration(
@@ -140,6 +148,14 @@ class _TipDialogState extends State<TipDialog> {
                   });
                 },
               ),
+              if (widget.errorMessage != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  widget.errorMessage!,
+                  style: TextStyle(color: Colors.red[700], fontSize: 13),
+                  textAlign: TextAlign.center,
+                ),
+              ],
               const SizedBox(height: 20),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
@@ -150,20 +166,27 @@ class _TipDialogState extends State<TipDialog> {
                       borderRadius: BorderRadius.circular(12)),
                   disabledBackgroundColor: theme.disabledColor,
                 ),
-                onPressed: _effectiveTip == null || _effectiveTip! <= 0
-                    ? null
-                    : () => widget.onSubmit(_effectiveTip!),
-                child: Text(
-                  _effectiveTip != null && _effectiveTip! > 0
-                      ? "Tip \$${_effectiveTip!.toStringAsFixed(2)}"
-                      : "Select a tip amount",
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 15),
-                ),
+                onPressed: canSubmit ? () => widget.onSubmit(_effectiveTip!) : null,
+                child: widget.isSubmitting
+                    ? const SizedBox(
+                        height: 22,
+                        width: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                        ),
+                      )
+                    : Text(
+                        _effectiveTip != null && _effectiveTip! > 0
+                            ? "Tip \$${_effectiveTip!.toStringAsFixed(2)}"
+                            : "Select a tip amount",
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
               ),
               const SizedBox(height: 10),
               TextButton(
-                onPressed: widget.onSkip,
+                onPressed: widget.isSubmitting ? null : widget.onSkip,
                 child: Text("No thanks",
                     style: TextStyle(color: Colors.grey[600])),
               ),

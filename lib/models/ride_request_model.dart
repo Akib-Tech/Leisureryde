@@ -60,6 +60,9 @@ class RideRequest {
   final String? amountPaid;
   final String? paymentId;
   final String? stripePaymentIntentId;
+  final double? tipAmount;
+  final String? tipStatus; // pending | succeeded | failed | requires_action
+  final String? tipPaymentId;
 
   final RideType? rideType;
   final DateTime? scheduledFor;
@@ -99,6 +102,9 @@ class RideRequest {
     this.amountPaid,
     this.paymentId,
     this.stripePaymentIntentId,
+    this.tipAmount,
+    this.tipStatus,
+    this.tipPaymentId,
     this.driverId,
     this.driverName,
     this.driverPhone,
@@ -135,6 +141,9 @@ class RideRequest {
     String? amountPaid,
     String? paymentId,
     String? stripePaymentIntentId,
+    double? tipAmount,
+    String? tipStatus,
+    String? tipPaymentId,
     int? currentWaypointIndex,
   }) {
     return RideRequest(
@@ -172,6 +181,9 @@ class RideRequest {
       paymentId: paymentId ?? this.paymentId,
       stripePaymentIntentId:
           stripePaymentIntentId ?? this.stripePaymentIntentId,
+      tipAmount: tipAmount ?? this.tipAmount,
+      tipStatus: tipStatus ?? this.tipStatus,
+      tipPaymentId: tipPaymentId ?? this.tipPaymentId,
       currentWaypointIndex: currentWaypointIndex ?? this.currentWaypointIndex,
     );
   }
@@ -216,6 +228,9 @@ class RideRequest {
       'amountPaid': amountPaid,
       'paymentId': paymentId,
       'stripePaymentIntentId': stripePaymentIntentId,
+      'tipAmount': tipAmount,
+      'tipStatus': tipStatus,
+      'tipPaymentId': tipPaymentId,
       if (driverId != null) 'driverId': driverId,
       if (driverName != null) 'driverName': driverName,
       if (driverPhone != null) 'driverPhone': driverPhone,
@@ -268,6 +283,9 @@ class RideRequest {
       amountPaid: (data['amountPaid']),
       paymentId: data['paymentId'],
       stripePaymentIntentId: data['stripePaymentIntentId'],
+      tipAmount: (data['tipAmount'] as num?)?.toDouble(),
+      tipStatus: data['tipStatus'] as String?,
+      tipPaymentId: data['tipPaymentId'] as String?,
       driverId: data['driverId'],
       driverName: data['driverName'],
       driverPhone: data['driverPhone'],

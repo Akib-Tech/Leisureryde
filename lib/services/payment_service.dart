@@ -32,6 +32,25 @@ class PaymentService {
     }
   }
 
+  /// Charges a tip off-session using the saved card from the original ride payment.
+  /// Returns {status: 'succeeded' | 'requires_action' | ... , paymentId?: string}
+  Future<Map<String, dynamic>> chargeRideTip({
+    required String rideId,
+    required double tipAmount,
+  }) async {
+    try {
+      final callable = _functions.httpsCallable('chargeRideTip');
+      final response = await callable.call<Map<String, dynamic>>({
+        'rideId': rideId,
+        'tipAmount': tipAmount,
+      });
+      return Map<String, dynamic>.from(response.data);
+    } on FirebaseFunctionsException catch (e) {
+      debugPrint("chargeRideTip error: ${e.code} - ${e.message}");
+      rethrow;
+    }
+  }
+
   /// Listens to real-time status changes of a payment document in Firestore.
   Stream<DocumentSnapshot> listenToPaymentStatus(String paymentId) {
     return _firestore.collection('payments').doc(paymentId).snapshots();

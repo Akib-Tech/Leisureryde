@@ -1,3 +1,5 @@
+/* eslint-disable max-len */
+
 // --- Imports ---
 const {onDocumentCreated, onDocumentUpdated} =
   require("firebase-functions/v2/firestore");
@@ -22,7 +24,7 @@ const webhookLiveKey = defineSecret("STRIPE_WEBHOOK_LIVE_KEY");
 // ====================== TEST USERS ======================
 // Add your UID and any tester UIDs here
 const TEST_USERS = [
-  // ← Replace with your actual Firebase UID
+  "3K8HpLykeOgfcd9LLZM2fizWyNq2",
   "3thmMojTt4brj6JcxrrihVblA6n2",
   "jgitF3Wn9zZa8Kue1nVItjkd7dg2",
   // "another-tester-uid-2",
@@ -220,6 +222,29 @@ exports.notifyPassengerOfRideStatusChange = onDocumentUpdated(
       }
     });
 
+const getOrCreateStripeCustomer = async (stripeClient, userId) => {
+  const userRef = db.collection("users").doc(userId);
+  const userSnap = await userRef.get();
+  const userData = userSnap.exists ? userSnap.data() : {};
+  const existingId = userData.stripeCustomerId;
+  if (existingId) {
+    try {
+      await stripeClient.customers.retrieve(existingId);
+      return existingId;
+    } catch (e) {
+      console.warn(`Stored Stripe customer ${existingId} invalid for ${userId}, recreating.`);
+    }
+  }
+
+  const customer = await stripeClient.customers.create({
+    metadata: {firebase_user_id: userId},
+    email: userData.email || undefined,
+    name: [userData.firstName, userData.lastName].filter(Boolean).join(" ") || undefined,
+  });
+  await userRef.set({stripeCustomerId: customer.id}, {merge: true});
+  return customer.id;
+};
+
 // =============================================================================
 // FUNCTION 5: CREATE STRIPE CHECKOUT SESSION (Per User Decision)
 // =============================================================================
@@ -248,8 +273,10 @@ exports.createStripeCheckout = onCall(
 
       try {
         const stripeClient = getStripeClient(userId);
+        const customerId = await getOrCreateStripeCustomer(stripeClient, userId);
 
         const session = await stripeClient.checkout.sessions.create({
+          customer: customerId,
           payment_method_types: ["card"],
           mode: "payment",
           line_items: [{
@@ -260,11 +287,23 @@ exports.createStripeCheckout = onCall(
             },
             quantity: 1,
           }],
+          // Save the card for future off-session charges (tips) without re-entering details.
+          payment_intent_data: {
+            setup_future_usage: "off_session",
+            metadata: {
+              payment_id: paymentId,
+              user_id: userId,
+              booking_id: bookingId,
+              type: "ride_fare",
+            },
+          },
           success_url: "https://example.com/success",
           cancel_url: "https://example.com/cancel",
           metadata: {
             payment_id: paymentId,
             user_id: userId,
+            booking_id: bookingId,
+            type: "ride_fare",
           },
         });
 
@@ -274,6 +313,8 @@ exports.createStripeCheckout = onCall(
           amount: parseFloat(amount),
           currency: currency,
           status: "pending",
+          type: "ride_fare",
+          stripeCustomerId: customerId,
           createdAt: FieldValue.serverTimestamp(),
           stripeSessionId: session.id,
         });
@@ -282,6 +323,159 @@ exports.createStripeCheckout = onCall(
       } catch (error) {
         console.error("Stripe session creation failed:", error);
         throw new HttpsError("internal", "Could not create a payment session.");
+      }
+    });
+
+// =============================================================================
+// FUNCTION 7: CHARGE A TIP (OFF-SESSION, NO CARD RE-ENTRY)
+// =============================================================================
+exports.chargeRideTip = onCall(
+    {secrets: [stripeTestKey, stripeLiveKey]},
+    async (request) => {
+      if (!request.auth) {
+        throw new HttpsError("unauthenticated", "You must be logged in to tip.");
+      }
+      const userId = request.auth.uid;
+      const {rideId, tipAmount} = request.data || {};
+      const amount = parseFloat(tipAmount);
+      if (!rideId || !Number.isFinite(amount) || amount <= 0 || amount > 500) {
+        throw new HttpsError("invalid-argument", "Invalid tip amount.");
+      }
+
+      const rideRef = db.collection("rideRequests").doc(rideId);
+      const rideSnap = await rideRef.get();
+      if (!rideSnap.exists) throw new HttpsError("not-found", "Ride not found.");
+      const ride = rideSnap.data();
+      if (ride.userId !== userId) {
+        throw new HttpsError("permission-denied", "Not your ride.");
+      }
+      if (ride.status !== "completed") {
+        throw new HttpsError("failed-precondition", "Trip is not completed.");
+      }
+      if (ride.tipStatus === "succeeded" || (ride.tipAmount && ride.tipAmount > 0 && ride.tipStatus !== "failed")) {
+        return {status: "already_tipped"};
+      }
+
+      // Find the original successful ride fare payment for this user/ride.
+      let paymentSnap = null;
+      if (ride.paymentId) {
+        const byId = await db.collection("payments").doc(ride.paymentId).get();
+        if (byId.exists && byId.data().userId === userId && byId.data().status === "succeeded") {
+          paymentSnap = byId;
+        }
+      }
+      if (!paymentSnap) {
+        const q = await db.collection("payments")
+            .where("bookingId", "==", rideId)
+            .where("userId", "==", userId)
+            .where("status", "==", "succeeded")
+            .limit(1)
+            .get();
+        if (!q.empty) paymentSnap = q.docs[0];
+      }
+      if (!paymentSnap) {
+        throw new HttpsError("failed-precondition", "Original payment not found.");
+      }
+      const sourcePayment = paymentSnap.data();
+
+      const stripeClient = getStripeClient(userId);
+      const customerId = sourcePayment.stripeCustomerId || (await getOrCreateStripeCustomer(stripeClient, userId));
+      let paymentMethodId = sourcePayment.stripePaymentMethodId || null;
+      if (!paymentMethodId && sourcePayment.stripePaymentIntentId) {
+        const pi = await stripeClient.paymentIntents.retrieve(sourcePayment.stripePaymentIntentId);
+        paymentMethodId = typeof pi.payment_method === "string" ? pi.payment_method : (pi.payment_method && pi.payment_method.id) || null;
+      }
+      if (!paymentMethodId) {
+        throw new HttpsError("failed-precondition", "No saved card available for tipping. Please add a payment method.");
+      }
+
+      // Prevent duplicate charges: reuse existing succeeded/requires_action tip payment for this ride.
+      const existingTipQ = await db.collection("payments")
+          .where("rideId", "==", rideId)
+          .where("userId", "==", userId)
+          .where("type", "==", "tip")
+          .where("status", "in", ["succeeded", "requires_action"])
+          .limit(1)
+          .get();
+      if (!existingTipQ.empty) {
+        const existing = existingTipQ.docs[0].data();
+        if (existing.status === "succeeded") return {status: "already_tipped", paymentId: existingTipQ.docs[0].id};
+        return {status: existing.status, paymentId: existingTipQ.docs[0].id};
+      }
+
+      const tipPaymentRef = db.collection("payments").doc();
+      const tipPaymentId = tipPaymentRef.id;
+      const currency = (sourcePayment.currency || "usd").toLowerCase();
+      const amountCents = Math.round(amount * 100);
+
+      await tipPaymentRef.set({
+        userId,
+        rideId,
+        bookingId: rideId,
+        amount,
+        currency,
+        status: "pending",
+        type: "tip",
+        stripeCustomerId: customerId,
+        stripePaymentMethodId: paymentMethodId,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      await rideRef.update({tipStatus: "pending", tipPaymentId, updatedAt: FieldValue.serverTimestamp()});
+
+      try {
+        const paymentIntent = await stripeClient.paymentIntents.create({
+          amount: amountCents,
+          currency,
+          customer: customerId,
+          payment_method: paymentMethodId,
+          off_session: true,
+          confirm: true,
+          description: `Tip for Leisure Ryde trip ${rideId}`,
+          metadata: {
+            payment_id: tipPaymentId,
+            user_id: userId,
+            ride_id: rideId,
+            type: "tip",
+          },
+        }, {idempotencyKey: `tip_${rideId}_${amountCents}`});
+
+        await tipPaymentRef.update({
+          stripePaymentIntentId: paymentIntent.id,
+          status: paymentIntent.status === "succeeded" ? "succeeded" : paymentIntent.status,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        if (paymentIntent.status === "succeeded") {
+          await rideRef.update({
+            tipAmount: amount,
+            tipStatus: "succeeded",
+            tipPaymentId,
+            tippedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          return {status: "succeeded", paymentId: tipPaymentId};
+        }
+
+        // Requires action (SCA) ? client would need to handle; report clearly.
+        if (paymentIntent.status === "requires_action" || paymentIntent.status === "requires_payment_method") {
+          await tipPaymentRef.update({status: "requires_action", clientSecret: paymentIntent.client_secret || null});
+          await rideRef.update({tipStatus: "requires_action", updatedAt: FieldValue.serverTimestamp()});
+          return {status: "requires_action"};
+        }
+
+        return {status: paymentIntent.status};
+      } catch (error) {
+        console.error("chargeRideTip failed:", error);
+        await tipPaymentRef.update({
+          status: "failed",
+          error: error.message || "Tip charge failed",
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        await rideRef.update({tipStatus: "failed", updatedAt: FieldValue.serverTimestamp()});
+        if (error.code === "authentication_required") {
+          throw new HttpsError("failed-precondition", "Card requires authentication. Tip could not be completed automatically.");
+        }
+        throw new HttpsError("internal", error.message || "Could not charge tip.");
       }
     });
 
@@ -308,22 +502,100 @@ exports.stripeWebhook = onRequest(
               req.rawBody, sig, webhookTestKey.value(), // fall back to test
           );
         } catch (testErr) {
-          // both failed — genuinely invalid signature
+          // both failed ??" genuinely invalid signature
           res.status(400).send(`Webhook Error: ${testErr.message}`);
           return;
         }
       }
 
-      if (event.type === "checkout.session.completed") {
-        const session = event.data.object;
-        const paymentId = session.metadata.payment_id;
-
-        await db.collection("payments").doc(paymentId).update({
+      const handleSucceededPayment = async (paymentId, modeStripeClient) => {
+        if (!paymentId) return;
+        const paymentRef = db.collection("payments").doc(paymentId);
+        const paymentSnap = await paymentRef.get();
+        if (!paymentSnap.exists) return;
+        const payment = paymentSnap.data();
+        const paymentIntentId = payment.stripePaymentIntentId;
+        let paymentMethodId = null;
+        let customerId = payment.stripeCustomerId || null;
+        if (paymentIntentId) {
+          try {
+            const pi = await modeStripeClient.paymentIntents.retrieve(paymentIntentId);
+            paymentMethodId = typeof pi.payment_method === "string" ? pi.payment_method : (pi.payment_method && pi.payment_method.id) || null;
+            customerId = (typeof pi.customer === "string" ? pi.customer : (pi.customer && pi.customer.id)) || customerId;
+          } catch (e) {
+            console.error(`Failed to retrieve payment intent ${paymentIntentId}:`, e);
+          }
+        }
+        await paymentRef.update({
           status: "succeeded",
           updatedAt: FieldValue.serverTimestamp(),
-          stripePaymentIntentId: session.payment_intent,
+          stripePaymentMethodId: paymentMethodId,
+          stripeCustomerId: customerId,
         });
-        console.log(`Updated payment ${paymentId} to 'succeeded'.`);
+        if (payment.type === "tip" && payment.rideId) {
+          await db.collection("rideRequests").doc(payment.rideId).update({
+            tipAmount: payment.amount,
+            tipStatus: "succeeded",
+            tipPaymentId: paymentId,
+            tippedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      };
+
+      try {
+        if (event.type === "checkout.session.completed") {
+          const session = event.data.object;
+          const paymentId = session.metadata && session.metadata.payment_id;
+          await db.collection("payments").doc(paymentId).update({
+            status: "succeeded",
+            updatedAt: FieldValue.serverTimestamp(),
+            stripePaymentIntentId: session.payment_intent,
+            stripeCustomerId: session.customer || null,
+          });
+          const modeClient = event.livemode ? stripe(stripeLiveKey.value()) : stripe(stripeTestKey.value());
+          await handleSucceededPayment(paymentId, modeClient);
+          console.log(`Updated payment ${paymentId} to 'succeeded'.`);
+        } else if (event.type === "payment_intent.succeeded") {
+          const pi = event.data.object;
+          const paymentId = pi.metadata && pi.metadata.payment_id;
+          if (paymentId) {
+            await db.collection("payments").doc(paymentId).update({
+              status: "succeeded",
+              updatedAt: FieldValue.serverTimestamp(),
+              stripePaymentIntentId: pi.id,
+              stripeCustomerId: typeof pi.customer === "string" ? pi.customer : (pi.customer && pi.customer.id) || null,
+              stripePaymentMethodId: typeof pi.payment_method === "string" ? pi.payment_method : (pi.payment_method && pi.payment_method.id) || null,
+            });
+            if (pi.metadata && pi.metadata.type === "tip" && pi.metadata.ride_id) {
+              await db.collection("rideRequests").doc(pi.metadata.ride_id).update({
+                tipAmount: (pi.amount_received || pi.amount || 0) / 100,
+                tipStatus: "succeeded",
+                tipPaymentId: paymentId,
+                tippedAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+              });
+            }
+          }
+        } else if (event.type === "payment_intent.payment_failed") {
+          const pi = event.data.object;
+          const paymentId = pi.metadata && pi.metadata.payment_id;
+          if (paymentId) {
+            await db.collection("payments").doc(paymentId).update({
+              status: "failed",
+              updatedAt: FieldValue.serverTimestamp(),
+              error: (pi.last_payment_error && pi.last_payment_error.message) || "Payment failed",
+            });
+            if (pi.metadata && pi.metadata.type === "tip" && pi.metadata.ride_id) {
+              await db.collection("rideRequests").doc(pi.metadata.ride_id).update({
+                tipStatus: "failed",
+                updatedAt: FieldValue.serverTimestamp(),
+              });
+            }
+          }
+        }
+      } catch (e) {
+        console.error("stripeWebhook handler error:", e);
       }
 
       res.json({received: true});

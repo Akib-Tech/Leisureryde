@@ -502,8 +502,12 @@ class _ActiveTripDriverBottomSheetState
           border: Border.all(color: Colors.orange.withOpacity(0.3)),
         ),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(Icons.schedule, size: 15, color: Colors.orange),
+            const Padding(
+              padding: EdgeInsets.only(top: 2),
+              child: Icon(Icons.schedule, size: 15, color: Colors.orange),
+            ),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -513,7 +517,7 @@ class _ActiveTripDriverBottomSheetState
                   fontWeight: FontWeight.w600,
                   fontSize: 13,
                 ),
-                overflow: TextOverflow.ellipsis,
+                softWrap: true,
               ),
             ),
           ],
