@@ -48,8 +48,21 @@ class CompanyFundsViewModel extends ChangeNotifier {
   }
 
   double get totalRevenue => filteredRides.fold(0, (sum, r) => sum + r.fare);
+  /// Tips go 100% to drivers — 0% company fee.
+  double get totalTips => filteredRides.fold(
+    0,
+    (sum, r) =>
+        sum +
+        FareCalculationService.paidTip(
+          tipAmount: r.tipAmount,
+          tipStatus: r.tipStatus,
+        ),
+  );
   double get companyShare => totalRevenue * (1 - FareCalculationService.driverShareRate);
-  double get driverPayouts => totalRevenue * FareCalculationService.driverShareRate;
+  /// 55% of fares plus 100% of tips.
+  double get driverPayouts =>
+      totalRevenue * FareCalculationService.driverShareRate + totalTips;
+  double get totalCollected => totalRevenue + totalTips;
   int get totalCompletedRides => filteredRides.length;
 
   bool get hasRides => _completedRides.isNotEmpty;

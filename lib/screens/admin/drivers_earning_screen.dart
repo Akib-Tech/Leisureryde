@@ -46,7 +46,18 @@ class DriverEarningsScreen extends StatelessWidget {
                         child: Text((index + 1).toString()),
                       ),
                       title: Text(summary.driverName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Text('${summary.totalRides} completed rides'),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${summary.totalRides} completed rides'),
+                          Text(
+                            'Fare: ${currencyFormat.format(summary.fareEarnings)}'
+                            '  •  Tips: ${currencyFormat.format(summary.totalTips)}',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ],
+                      ),
+                      isThreeLine: true,
                       trailing: Text(
                         currencyFormat.format(summary.totalEarnings),
                         style: const TextStyle(

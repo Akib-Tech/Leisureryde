@@ -19,6 +19,14 @@ class FareCalculationService {
   /// Driver's 55% share of the total fare.
   static double driverEarnings(double total) => total * driverShareRate;
 
+  /// Returns a tip amount only when it has actually been paid.
+  /// Tips go 100% to the driver with no platform charge.
+  static double paidTip({double? tipAmount, String? tipStatus}) {
+    final tip = tipAmount ?? 0.0;
+    if (tip <= 0) return 0.0;
+    return tipStatus == 'succeeded' || tipStatus == null ? tip : 0.0;
+  }
+
   // Vehicle type multipliers - optimized for Uber-like pricing
   static const double _leisureComfortMultiplier = 1.0;
   static const double _leisurePlusMultiplier = 1.45;   // ~45% premium (realistic for Comfort/Plus tier)

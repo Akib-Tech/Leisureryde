@@ -164,7 +164,7 @@ class CompanyFundsScreen extends StatelessWidget {
               child: _buildSummaryCard(
                 context,
                 title: "Driver Payouts",
-                subtitle: "${(FareCalculationService.driverShareRate * 100).toStringAsFixed(0)}% of fares",
+                subtitle: "Fares + 100% of tips",
                 value: vm.driverPayouts,
                 icon: Icons.directions_car,
                 color: Colors.green,
@@ -172,6 +172,16 @@ class CompanyFundsScreen extends StatelessWidget {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 12),
+        _buildSummaryCard(
+          context,
+          title: "Passenger Tips",
+          subtitle: "100% to drivers · 0% company fee",
+          value: vm.totalTips,
+          icon: Icons.volunteer_activism,
+          color: Colors.amber,
+          fmt: fmt,
         ),
       ],
     );
@@ -218,6 +228,10 @@ class CompanyFundsScreen extends StatelessWidget {
   Widget _buildRideCard(BuildContext context, RideRequest ride, NumberFormat fmt, DateFormat dateFmt) {
     final companyEarning = ride.fare * _companyRate;
     final driverEarning = ride.fare * FareCalculationService.driverShareRate;
+    final tip = FareCalculationService.paidTip(
+      tipAmount: ride.tipAmount,
+      tipStatus: ride.tipStatus,
+    );
     final theme = Theme.of(context);
 
     return Card(
@@ -241,12 +255,16 @@ class CompanyFundsScreen extends StatelessWidget {
               Text("Driver: ${ride.driverName}", style: theme.textTheme.bodySmall?.copyWith(color: Colors.grey)),
             ],
             const Divider(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
+            Wrap(
+              alignment: WrapAlignment.spaceAround,
+              spacing: 12,
+              runSpacing: 10,
               children: [
                 _buildFareChip(context, "Total Fare", ride.fare, Colors.blue, fmt),
                 _buildFareChip(context, "Company (45%)", companyEarning, Colors.purple, fmt),
                 _buildFareChip(context, "Driver (55%)", driverEarning, Colors.green, fmt),
+                if (tip > 0)
+                  _buildFareChip(context, "Tip (100% driver)", tip, Colors.amber, fmt),
               ],
             ),
           ],

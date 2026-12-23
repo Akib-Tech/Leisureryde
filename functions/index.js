@@ -222,6 +222,68 @@ exports.notifyPassengerOfRideStatusChange = onDocumentUpdated(
       }
     });
 
+// =============================================================================
+// FUNCTION 3B: NOTIFY DRIVER WHEN A TIP SUCCEEDS
+// =============================================================================
+exports.notifyDriverOfTip = onDocumentUpdated(
+    "rideRequests/{rideId}",
+    async (event) => {
+      if (!event.data || !event.data.before || !event.data.after) return;
+      const before = event.data.before.data();
+      const after = event.data.after.data();
+
+      // Fire only on the transition to a successful tip, so both chargeRideTip
+      // and the Stripe webhook path notify once (never on unrelated updates).
+      if (before.tipStatus === "succeeded" || after.tipStatus !== "succeeded") {
+        return;
+      }
+
+      const driverId = after.driverId;
+      if (!driverId) return;
+
+      const amount = Number(after.tipAmount) || 0;
+      const from = after.passengerName ? ` from ${after.passengerName}` : "";
+      const title = "You received a tip!";
+      const body = amount > 0 ?
+        `$${amount.toFixed(2)} tip${from} — 100% goes to you.` :
+        `You received a tip${from} — 100% goes to you.`;
+
+      const message = {
+        topic: `user_${driverId}`,
+        notification: {title, body},
+        android: {
+          priority: "high",
+          notification: {
+            channelId: "default_channel",
+            sound: "default",
+            priority: "high",
+          },
+        },
+        apns: {
+          headers: {
+            "apns-push-type": "alert",
+            "apns-priority": "10",
+          },
+          payload: {
+            aps: {alert: {title, body}, sound: "default"},
+          },
+        },
+        data: {
+          click_action: "FLUTTER_NOTIFICATION_CLICK",
+          type: "tip",
+          rideId: event.params.rideId,
+          amount: amount.toString(),
+        },
+      };
+
+      try {
+        await getMessaging().send(message);
+        console.log(`Driver ${driverId} notified of tip on ride ${event.params.rideId}`);
+      } catch (error) {
+        console.error("Driver tip notification error:", error);
+      }
+    });
+
 const getOrCreateStripeCustomer = async (stripeClient, userId) => {
   const userRef = db.collection("users").doc(userId);
   const userSnap = await userRef.get();
@@ -356,37 +418,94 @@ exports.chargeRideTip = onCall(
         return {status: "already_tipped"};
       }
 
-      // Find the original successful ride fare payment for this user/ride.
-      let paymentSnap = null;
+      // Find the original ride fare payment for this user/ride.
+      let paymentRef = null;
       if (ride.paymentId) {
-        const byId = await db.collection("payments").doc(ride.paymentId).get();
-        if (byId.exists && byId.data().userId === userId && byId.data().status === "succeeded") {
-          paymentSnap = byId;
+        const byId = db.collection("payments").doc(ride.paymentId);
+        const byIdSnap = await byId.get();
+        if (byIdSnap.exists && byIdSnap.data().userId === userId) {
+          paymentRef = byId;
         }
       }
-      if (!paymentSnap) {
+      if (!paymentRef) {
         const q = await db.collection("payments")
             .where("bookingId", "==", rideId)
             .where("userId", "==", userId)
-            .where("status", "==", "succeeded")
-            .limit(1)
+            .limit(10)
             .get();
-        if (!q.empty) paymentSnap = q.docs[0];
+        for (const doc of q.docs) {
+          if (doc.data().type !== "tip") {
+            paymentRef = doc.ref;
+            break;
+          }
+        }
       }
-      if (!paymentSnap) {
+      if (!paymentRef) {
         throw new HttpsError("failed-precondition", "Original payment not found.");
       }
-      const sourcePayment = paymentSnap.data();
 
       const stripeClient = getStripeClient(userId);
-      const customerId = sourcePayment.stripeCustomerId || (await getOrCreateStripeCustomer(stripeClient, userId));
+      let sourcePayment = (await paymentRef.get()).data();
+
+      // If the webhook was delayed or missed, verify the Checkout Session directly
+      // with Stripe and sync the saved card refs before charging the tip.
+      if (sourcePayment.status !== "succeeded" && sourcePayment.stripeSessionId) {
+        try {
+          const session = await stripeClient.checkout.sessions.retrieve(
+              sourcePayment.stripeSessionId);
+          if (session.payment_status === "paid") {
+            const piId = typeof session.payment_intent === "string" ?
+              session.payment_intent :
+              (session.payment_intent && session.payment_intent.id) || null;
+            let customerId = typeof session.customer === "string" ?
+              session.customer :
+              (session.customer && session.customer.id) ||
+              sourcePayment.stripeCustomerId || null;
+            let paymentMethodId = null;
+            if (piId) {
+              const pi = await stripeClient.paymentIntents.retrieve(piId);
+              paymentMethodId = typeof pi.payment_method === "string" ?
+                pi.payment_method :
+                (pi.payment_method && pi.payment_method.id) || null;
+              customerId = (typeof pi.customer === "string" ?
+                pi.customer : (pi.customer && pi.customer.id)) || customerId;
+            }
+            await paymentRef.update({
+              status: "succeeded",
+              stripePaymentIntentId: piId,
+              stripeCustomerId: customerId,
+              stripePaymentMethodId: paymentMethodId,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            sourcePayment = (await paymentRef.get()).data();
+            console.log(`Synced paid Checkout Session ${session.id} for payment ${paymentRef.id}`);
+          }
+        } catch (e) {
+          console.error("Failed to verify original Checkout Session:", e);
+        }
+      }
+
+      if (sourcePayment.status !== "succeeded") {
+        throw new HttpsError(
+            "failed-precondition",
+            "Original payment not confirmed yet. Please try again in a moment.",
+        );
+      }
+
+      const customerId = sourcePayment.stripeCustomerId ||
+          (await getOrCreateStripeCustomer(stripeClient, userId));
       let paymentMethodId = sourcePayment.stripePaymentMethodId || null;
       if (!paymentMethodId && sourcePayment.stripePaymentIntentId) {
-        const pi = await stripeClient.paymentIntents.retrieve(sourcePayment.stripePaymentIntentId);
-        paymentMethodId = typeof pi.payment_method === "string" ? pi.payment_method : (pi.payment_method && pi.payment_method.id) || null;
+        const pi = await stripeClient.paymentIntents.retrieve(
+            sourcePayment.stripePaymentIntentId);
+        paymentMethodId = typeof pi.payment_method === "string" ?
+          pi.payment_method : (pi.payment_method && pi.payment_method.id) || null;
       }
       if (!paymentMethodId) {
-        throw new HttpsError("failed-precondition", "No saved card available for tipping. Please add a payment method.");
+        throw new HttpsError(
+            "failed-precondition",
+            "No saved card available for tipping. Please add a payment method.",
+        );
       }
 
       // Prevent duplicate charges: reuse existing succeeded/requires_action tip payment for this ride.

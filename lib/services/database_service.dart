@@ -153,7 +153,7 @@ class DatabaseService {
     return _db
         .collection('rideRequests')
         .where('driverId', isEqualTo: driverId)
-        .where('status', isEqualTo: ['completed','cancelled'])
+        .where('status', whereIn: ['completed', 'cancelled'])
         .where('createdAt', isGreaterThanOrEqualTo: startOfDay)
         .snapshots()
         .map((snapshot) => snapshot.docs);

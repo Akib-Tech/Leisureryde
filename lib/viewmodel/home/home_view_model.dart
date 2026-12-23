@@ -16,6 +16,7 @@ import 'package:leisureryde/services/database_service.dart';
 import 'package:leisureryde/services/fare_calculation_service.dart';
 import 'package:leisureryde/services/place_service.dart';
 import 'package:leisureryde/services/ride_service.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:leisureryde/viewmodel/maps/maps_viewmodel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -110,6 +111,16 @@ class HomeViewModel extends ChangeNotifier {
   bool get isSubmittingTip => _isSubmittingTip;
   String? _tipError;
   String? get tipError => _tipError;
+
+  // Tip success confirmation — shown before the rating dialog
+  double? _tipSuccessAmount;
+  double? get tipSuccessAmount => _tipSuccessAmount;
+  String? _tipSuccessDriverName;
+  String? get tipSuccessDriverName => _tipSuccessDriverName;
+  bool _tipWasAlreadyPaid = false;
+  bool get tipWasAlreadyPaid => _tipWasAlreadyPaid;
+  bool get hasTipConfirmation =>
+      _tipSuccessAmount != null || _tipWasAlreadyPaid;
 
   // Rating state — set after the trip completes
   bool _showRatingDialog = false;
@@ -473,11 +484,12 @@ notifyListeners();
     notifyListeners();
 
     try {
+      final paymentId = _paymentViewModel.currentPaymentId;
       if (_selectedVehicle == null ||
           _userProfile == null ||
           mapViewModel.directionsResult == null ||
           mapViewModel.currentPosition == null ||
-          _paymentViewModel.currentPaymentId == null ||
+          paymentId == null ||
           _selectedRideType == null) {
         throw Exception("Missing critical data for ride request.");
       }
@@ -512,17 +524,20 @@ notifyListeners();
         fare: fare,
         distance: directionsResult.distanceValue! * 0.000621371,
         createdAt: DateTime.now(),
-        paymentId: _paymentViewModel.currentPaymentId!,
+        paymentId: paymentId,
       );
 
       final newRideId = await _db.createRideRequest(rideRequest);
+      if (newRideId == null || newRideId.isEmpty) {
+        throw Exception('Ride request was created without an ID.');
+      }
       _rideId = newRideId;
 
       // Save the rideId to SharedPreferences immediately.
       // This is our cold-start safety net.
       await _saveRideId(newRideId);
 
-      _listenForRideStatus(newRideId!);
+      _listenForRideStatus(newRideId);
     } catch (error) {
       debugPrint("Error creating ride request: $error");
       _resetRide();
@@ -785,6 +800,9 @@ void _refindDriver(rideId) async {
       );
       final status = result['status'] as String?;
       if (status == 'succeeded' || status == 'already_tipped') {
+        _tipSuccessAmount = status == 'succeeded' ? tipAmount : null;
+        _tipSuccessDriverName = _ratingDriverName;
+        _tipWasAlreadyPaid = status == 'already_tipped';
         _showTipDialog = false;
         _tipError = null;
         _showRatingDialog = true; // always follow with rating
@@ -794,6 +812,30 @@ void _refindDriver(rideId) async {
         _tipError = 'Your bank requires extra confirmation for this tip. Please try again later.';
       } else {
         _tipError = 'Tip could not be completed (status: ${status ?? 'unknown'}).';
+      }
+      return false;
+    } on FirebaseFunctionsException catch (e) {
+      debugPrint("HomeViewModel: Failed to submit tip: ${e.code} - ${e.message}");
+      final msg = (e.message ?? '').toLowerCase();
+      if (msg.contains('no saved card')) {
+        _tipError =
+            'No saved card is available for this ride. This only works for rides paid after the update is deployed.';
+      } else if (msg.contains('original payment not found')) {
+        _tipError =
+            'Could not find the original payment for this ride, so no saved card can be used.';
+      } else if (msg.contains('ride not found')) {
+        _tipError = 'This ride could not be found. Please try again.';
+      } else if (msg.contains('function not found') ||
+          msg.contains('not implemented')) {
+        _tipError =
+            'Tip service is not deployed yet. Deploy the latest Firebase functions, then try again.';
+      } else if (e.code == 'failed-precondition' ||
+          e.code == 'unauthenticated' ||
+          e.code == 'permission-denied' ||
+          e.code == 'invalid-argument') {
+        _tipError = e.message ?? 'Tip could not be completed.';
+      } else {
+        _tipError = e.message ?? 'Could not process tip. Please try again.';
       }
       return false;
     } catch (e) {
@@ -818,11 +860,21 @@ void _refindDriver(rideId) async {
     notifyListeners();
   }
 
+  void clearTipSuccess() {
+    _tipSuccessAmount = null;
+    _tipSuccessDriverName = null;
+    _tipWasAlreadyPaid = false;
+    notifyListeners();
+  }
+
   void dismissRatingDialog() {
     _showRatingDialog = false;
     _ratingRideId = null;
     _ratingDriverId = null;
     _ratingDriverName = null;
+    _tipSuccessAmount = null;
+    _tipSuccessDriverName = null;
+    _tipWasAlreadyPaid = false;
     notifyListeners();
   }
 

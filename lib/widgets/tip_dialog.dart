@@ -47,11 +47,16 @@ class _TipDialogState extends State<TipDialog> {
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 420,
+            maxHeight: MediaQuery.of(context).size.height * 0.8,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -78,8 +83,10 @@ class _TipDialogState extends State<TipDialog> {
               ),
               const SizedBox(height: 20),
               // Preset tip amounts
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                alignment: WrapAlignment.center,
                 children: _presets.map((amount) {
                   final isSelected = !_isCustom && _selectedTip == amount;
                   return GestureDetector(
@@ -92,7 +99,7 @@ class _TipDialogState extends State<TipDialog> {
                             }),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 150),
-                      width: 62,
+                      width: 64,
                       height: 48,
                       decoration: BoxDecoration(
                         color: isSelected
@@ -190,7 +197,8 @@ class _TipDialogState extends State<TipDialog> {
                 child: Text("No thanks",
                     style: TextStyle(color: Colors.grey[600])),
               ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

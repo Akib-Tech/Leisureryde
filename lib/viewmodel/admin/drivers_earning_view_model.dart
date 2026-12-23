@@ -8,12 +8,16 @@ class DriverEarningSummary {
   final String driverId;
   final String driverName;
   final int totalRides;
+  final double fareEarnings;
+  final double totalTips;
   final double totalEarnings;
 
   DriverEarningSummary({
     required this.driverId,
     required this.driverName,
     required this.totalRides,
+    required this.fareEarnings,
+    required this.totalTips,
     required this.totalEarnings,
   });
 }
@@ -76,15 +80,27 @@ class DriverEarningsViewModel extends ChangeNotifier {
             ? driverRides.first.driverName!
             : driverNames[driverId] ?? 'Unknown Driver';
 
-        final totalEarnings = driverRides.fold<double>(
+        final fareEarnings = driverRides.fold<double>(
           0,
-          (sum, ride) => sum + ride.fare * FareCalculationService.driverShareRate,
+          (sum, ride) => sum + FareCalculationService.driverEarnings(ride.fare),
         );
+        final totalTips = driverRides.fold<double>(
+          0,
+          (sum, ride) =>
+              sum +
+              FareCalculationService.paidTip(
+                tipAmount: ride.tipAmount,
+                tipStatus: ride.tipStatus,
+              ),
+        );
+        // Tips go 100% to the driver with no platform charge.
         summaries.add(DriverEarningSummary(
           driverId: driverId,
           driverName: name,
           totalRides: driverRides.length,
-          totalEarnings: totalEarnings,
+          fareEarnings: fareEarnings,
+          totalTips: totalTips,
+          totalEarnings: fareEarnings + totalTips,
         ));
       }
     });

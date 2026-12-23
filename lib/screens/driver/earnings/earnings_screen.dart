@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../../models/ride_request_model.dart';
 import '../../../services/fare_calculation_service.dart';
 import '../../../viewmodel/earnings/earnings_view_model.dart';
 import '../../../widgets/custom_loading_indicator.dart';
@@ -21,6 +22,7 @@ class EarningsScreen extends StatelessWidget {
             if (vm.isLoading) return const CustomLoadingIndicator();
 
             final theme = Theme.of(context);
+            final fmt = NumberFormat.currency(locale: 'en_US', symbol: '\$');
 
             return RefreshIndicator(
               onRefresh: vm.refresh,
@@ -40,12 +42,25 @@ class EarningsScreen extends StatelessWidget {
                                   fontSize: 16)),
                           const SizedBox(height: 8),
                           Text(
-                            '\$${vm.totalEarnings.toStringAsFixed(2)}',
+                            fmt.format(vm.totalEarnings),
                             style: TextStyle(
                               color: theme.colorScheme.onPrimary,
                               fontSize: 36,
                               fontWeight: FontWeight.bold,
                             ),
+                          ),
+                          const SizedBox(height: 12),
+                          // Breakdown of where the total comes from
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                            children: [
+                              _breakdownColumn('Fares (55%)',
+                                  fmt.format(vm.totalFareEarnings),
+                                  theme.colorScheme.onPrimary),
+                              _breakdownColumn('Tips (100%)',
+                                  fmt.format(vm.totalTips),
+                                  theme.colorScheme.onPrimary),
+                            ],
                           ),
                           const SizedBox(height: 16),
                           Row(
@@ -77,13 +92,25 @@ class EarningsScreen extends StatelessWidget {
                   if (vm.recentTrips.isEmpty)
                     const Center(child: Text('No completed trips yet.'))
                   else
-                    ...vm.recentTrips.map((trip) => _tripCard(context, trip)),
+                    ...vm.recentTrips.map((trip) => _tripCard(context, trip, fmt)),
                 ],
               ),
             );
           },
         ),
       ),
+    );
+  }
+
+  Widget _breakdownColumn(String label, String value, Color color) {
+    return Column(
+      children: [
+        Text(value,
+            style: TextStyle(
+                color: color, fontSize: 16, fontWeight: FontWeight.bold)),
+        Text(label,
+            style: TextStyle(color: color.withOpacity(0.8), fontSize: 12)),
+      ],
     );
   }
 
@@ -99,31 +126,83 @@ class EarningsScreen extends StatelessWidget {
     );
   }
 
-  Widget _tripCard(BuildContext context, trip) {
-    final fmt = DateFormat('EEE, MMM d ? h:mm a');
-    final tip = (trip.tipAmount ?? 0.0) as double;
-    final tipStatus = trip.tipStatus as String?;
-    final tipPaid = tipStatus == 'succeeded' || (tipStatus == null && tip > 0);
-    final fareEarnings = FareCalculationService.driverEarnings(trip.fare);
-    final total = fareEarnings + (tipPaid ? tip : 0.0);
+  Widget _tripCard(BuildContext context, RideRequest trip, NumberFormat fmt) {
+    final dateFmt = DateFormat('EEE, MMM d • h:mm a');
+    final fare = trip.fare;
+    final fareEarnings = FareCalculationService.driverEarnings(fare);
+    final platformFee = fare - fareEarnings;
+    final tip = FareCalculationService.paidTip(
+      tipAmount: trip.tipAmount,
+      tipStatus: trip.tipStatus,
+    );
+    final total = fareEarnings + tip;
+    final theme = Theme.of(context);
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
-      child: ListTile(
-        leading: const Icon(Icons.local_taxi),
-        title: Text(
-          trip.destinationAddress.split(',').first,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(
+                    trip.destinationAddress.split(',').first,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                ),
+                Text(fmt.format(total),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 16,
+                        color: Colors.green)),
+              ],
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '${dateFmt.format(trip.createdAt)} • ${trip.distance.toStringAsFixed(1)} mi',
+              style: theme.textTheme.bodySmall?.copyWith(color: Colors.grey),
+            ),
+            const Divider(height: 16),
+            _detailRow('Total fare', fmt.format(fare)),
+            _detailRow('Your fare share (55%)', fmt.format(fareEarnings),
+                valueColor: Colors.green),
+            _detailRow('Platform fee (45%)', '- ${fmt.format(platformFee)}',
+                valueColor: Colors.grey),
+            if (tip > 0)
+              _detailRow('Tip (100% to you)', fmt.format(tip),
+                  valueColor: Colors.amber),
+            const SizedBox(height: 4),
+            _detailRow('Total earned', fmt.format(total),
+                isBold: true, valueColor: Colors.green),
+          ],
         ),
-        subtitle: Text(
-          '${fmt.format(trip.createdAt)} ? ${(trip.distance).toStringAsFixed(1)} mi'
-          '${tipPaid ? ' ? Tip \$${tip.toStringAsFixed(2)}' : ''}',
-        ),
-        trailing: Text(
-          '\$${total.toStringAsFixed(2)}',
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-        ),
+      ),
+    );
+  }
+
+  Widget _detailRow(String label, String value,
+      {Color? valueColor, bool isBold = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label,
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+                  color: isBold ? null : Colors.grey[600])),
+          Text(value,
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isBold ? FontWeight.bold : FontWeight.w500,
+                  color: valueColor)),
+        ],
       ),
     );
   }

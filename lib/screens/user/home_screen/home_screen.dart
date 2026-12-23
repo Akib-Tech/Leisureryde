@@ -22,6 +22,7 @@ import '../../../widgets/custom_loading_indicator.dart';
 import '../../../widgets/osm_map_view.dart';
 import '../../../widgets/rating_dialog.dart';
 import '../../../widgets/tip_dialog.dart';
+import '../../../widgets/tip_success_dialog.dart';
 import '../../shared/search/search_destination.dart';
 import '../trip/active_trip_screen.dart';
 import '../trip/finding_driver.dart'; // Your FindingDriverCard
@@ -37,6 +38,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _didScheduleInitialRefresh = false;
   bool _showingCancelDialog = false;
   bool _showingTipDialog = false;
+  bool _showingTipSuccessDialog = false;
   bool _showingRatingDialog = false;
   bool _isActiveTripCardCollapsed = false;
   HomeViewModel? _vm;
@@ -139,7 +141,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
     }
 
-    if (vm.showRatingDialog && !_showingRatingDialog) {
+    if (vm.hasTipConfirmation && !_showingTipSuccessDialog) {
+      _showingTipSuccessDialog = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => TipSuccessDialog(
+            amount: vm.tipSuccessAmount,
+            driverName: vm.tipSuccessDriverName,
+            alreadyTipped: vm.tipWasAlreadyPaid,
+            onOk: () {
+              Navigator.of(dialogContext).pop();
+            },
+          ),
+        ).then((_) {
+          _showingTipSuccessDialog = false;
+          vm.clearTipSuccess();
+          if (mounted) setState(() {});
+        });
+      });
+    }
+
+    if (vm.showRatingDialog &&
+        !_showingRatingDialog &&
+        !_showingTipSuccessDialog) {
       _showingRatingDialog = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;

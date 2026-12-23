@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../../app/service_locator.dart';
@@ -12,11 +14,19 @@ class EarningsViewModel extends ChangeNotifier {
   final AuthService _authService = locator<AuthService>();
   final DatabaseService _databaseService = locator<DatabaseService>();
 
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _earningsSub;
+
   bool _isLoading = true;
   bool get isLoading => _isLoading;
 
   double _totalEarnings = 0.0;
   double get totalEarnings => _totalEarnings;
+
+  double _totalFareEarnings = 0.0;
+  double get totalFareEarnings => _totalFareEarnings;
+
+  double _totalTips = 0.0;
+  double get totalTips => _totalTips;
 
   int _totalTrips = 0;
   int get totalTrips => _totalTrips;
@@ -52,7 +62,7 @@ class EarningsViewModel extends ChangeNotifier {
       _driverProfile = await _databaseService.getDriverProfile(uid);
       _rating = _driverProfile?.rating ?? 0.0;
 
-      await _fetchEarnings(uid);
+      _listenToEarnings(uid);
     } catch (e) {
       debugPrint("Error initializing EarningsViewModel: $e");
     } finally {
@@ -61,51 +71,70 @@ class EarningsViewModel extends ChangeNotifier {
     }
   }
 
-  Future<void> _fetchEarnings(String driverId) async {
-    try {
-      // Get all completed trips
-      final completed = await _db
-          .collection('rideRequests')
-          .where('driverId', isEqualTo: driverId)
-          .where('status', isEqualTo: 'completed')
-          .orderBy('createdAt', descending: true)
-          .get();
+  /// Live listener so newly completed rides and tips appear automatically,
+  /// without needing to reopen or pull-to-refresh the earnings screen.
+  void _listenToEarnings(String driverId) {
+    _earningsSub?.cancel();
+    _earningsSub = _db
+        .collection('rideRequests')
+        .where('driverId', isEqualTo: driverId)
+        .where('status', isEqualTo: 'completed')
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .listen(
+      (snapshot) {
+        _applyEarnings(snapshot.docs);
+      },
+      onError: (e) {
+        debugPrint("Error listening to earnings: $e");
+      },
+    );
+  }
 
-      _totalTrips = completed.docs.length;
-      _totalEarnings = completed.docs.fold(
-        0.0,
-        (runningTotal, doc) {
-          final fare = (doc['fare'] as num?)?.toDouble() ?? 0.0;
-          final tip = (doc['tipAmount'] as num?)?.toDouble() ?? 0.0;
-          final tipStatus = doc['tipStatus'] as String?;
-          final tipPaid =
-              tipStatus == 'succeeded' || (tipStatus == null && tip > 0);
-          // Platform fee applies to fare only; tips go 100% to the driver.
-          return runningTotal +
-              FareCalculationService.driverEarnings(fare) +
-              (tipPaid ? tip : 0.0);
-        },
+  void _applyEarnings(List<QueryDocumentSnapshot<Map<String, dynamic>>> docs) {
+    _totalTrips = docs.length;
+    _totalFareEarnings = 0.0;
+    _totalTips = 0.0;
+    for (final doc in docs) {
+      final fare = (doc['fare'] as num?)?.toDouble() ?? 0.0;
+      _totalFareEarnings += FareCalculationService.driverEarnings(fare);
+      // Platform fee applies to fare only; tips go 100% to the driver.
+      _totalTips += FareCalculationService.paidTip(
+        tipAmount: (doc['tipAmount'] as num?)?.toDouble(),
+        tipStatus: doc['tipStatus'] as String?,
       );
-
-      // Simple hours logic — based on driver's last online entry
-      if (_driverProfile?.lastWentOnlineAt != null) {
-        final duration = DateTime.now()
-            .difference(_driverProfile!.lastWentOnlineAt!.toDate());
-        _hoursOnline = duration.inMinutes / 60.0;
-      }
-
-      _recentTrips = completed.docs
-          .take(10)
-          .map((doc) => RideRequest.fromFirestore(doc))
-          .toList();
-    } catch (e) {
-      debugPrint("Error fetching earnings: $e");
     }
+    _totalEarnings = _totalFareEarnings + _totalTips;
+
+    // Simple hours logic — based on driver's last online entry
+    if (_driverProfile?.lastWentOnlineAt != null) {
+      final duration = DateTime.now()
+          .difference(_driverProfile!.lastWentOnlineAt!.toDate());
+      _hoursOnline = duration.inMinutes / 60.0;
+    }
+
+    _recentTrips = docs
+        .take(10)
+        .map((doc) => RideRequest.fromFirestore(doc))
+        .toList();
+
+    notifyListeners();
   }
 
   Future<void> refresh() async {
     final uid = _authService.currentUser?.uid;
-    if (uid != null) await _fetchEarnings(uid);
+    if (uid != null) {
+      _driverProfile = await _databaseService.getDriverProfile(uid);
+      _rating = _driverProfile?.rating ?? 0.0;
+      _listenToEarnings(uid);
+    }
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _earningsSub?.cancel();
+    _earningsSub = null;
+    super.dispose();
   }
 }

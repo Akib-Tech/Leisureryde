@@ -240,11 +240,20 @@ class DriverHomeViewModel extends ChangeNotifier {
     _dailyStatsSub = _databaseService
         .getTodaysTripsStream(_driverProfile!.uid)
         .listen((docs) {
-      _todayTrips = docs.length;
-      _todayEarnings = docs.fold(0.0, (sum, doc) {
-       
-        final fare = _parseFare(doc['fare']);
-        return sum + FareCalculationService.driverEarnings(fare);
+      final completedDocs = docs
+          .where((doc) => (doc.data() as Map<String, dynamic>)['status'] == 'completed')
+          .toList();
+      _todayTrips = completedDocs.length;
+      _todayEarnings = completedDocs.fold(0.0, (sum, doc) {
+        final data = doc.data() as Map<String, dynamic>;
+        final fare = _parseFare(data['fare']);
+        // Platform fee applies to fare only; tips go 100% to the driver.
+        return sum +
+            FareCalculationService.driverEarnings(fare) +
+            FareCalculationService.paidTip(
+              tipAmount: (data['tipAmount'] as num?)?.toDouble(),
+              tipStatus: data['tipStatus'] as String?,
+            );
       });
       notifyListeners();
     });
@@ -673,17 +682,20 @@ class DriverHomeViewModel extends ChangeNotifier {
 
     try {
       final docs = await _databaseService.getTodaysTripsStream(_driverProfile!.uid).first;
-      _todayTrips = docs.length;
-      _todayEarnings = docs.fold(0.0, (runningTotal, doc) {
-        final fare = _parseFare(doc['fare']);
-        final tip = (doc['tipAmount'] as num?)?.toDouble() ?? 0.0;
-        final tipStatus = doc['tipStatus'] as String?;
-        final tipPaid =
-            tipStatus == 'succeeded' || (tipStatus == null && tip > 0);
+      final completedDocs = docs
+          .where((doc) => (doc.data() as Map<String, dynamic>)['status'] == 'completed')
+          .toList();
+      _todayTrips = completedDocs.length;
+      _todayEarnings = completedDocs.fold(0.0, (runningTotal, doc) {
+        final data = doc.data() as Map<String, dynamic>;
+        final fare = _parseFare(data['fare']);
         // Platform fee applies to fare only; tips go 100% to the driver.
         return runningTotal +
             FareCalculationService.driverEarnings(fare) +
-            (tipPaid ? tip : 0.0);
+            FareCalculationService.paidTip(
+              tipAmount: (data['tipAmount'] as num?)?.toDouble(),
+              tipStatus: data['tipStatus'] as String?,
+            );
       });
       
       final lastOnlineTimestamp = _driverProfile!.lastWentOnlineAt;
