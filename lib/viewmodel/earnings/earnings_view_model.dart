@@ -19,6 +19,9 @@ class EarningsViewModel extends ChangeNotifier {
   bool _isLoading = true;
   bool get isLoading => _isLoading;
 
+  String? _errorMessage;
+  String? get errorMessage => _errorMessage;
+
   double _totalEarnings = 0.0;
   double get totalEarnings => _totalEarnings;
 
@@ -49,44 +52,50 @@ class EarningsViewModel extends ChangeNotifier {
 
   Future<void> _initialize() async {
     _isLoading = true;
+    _errorMessage = null;
     notifyListeners();
 
-    try {
-      final uid = _authService.currentUser?.uid;
-      if (uid == null) {
-        _isLoading = false;
-        notifyListeners();
-        return;
-      }
+    final uid = _authService.currentUser?.uid;
+    if (uid == null) {
+      _isLoading = false;
+      notifyListeners();
+      return;
+    }
 
+    // Subscribe to earnings first so a profile lookup failure cannot leave
+    // the earnings screen stuck at 0.
+    _listenToEarnings(uid);
+
+    try {
       _driverProfile = await _databaseService.getDriverProfile(uid);
       _rating = _driverProfile?.rating ?? 0.0;
-
-      _listenToEarnings(uid);
     } catch (e) {
-      debugPrint("Error initializing EarningsViewModel: $e");
+      debugPrint("Error loading driver profile for earnings: $e");
     } finally {
       _isLoading = false;
       notifyListeners();
     }
   }
 
-  /// Live listener so newly completed rides and tips appear automatically,
-  /// without needing to reopen or pull-to-refresh the earnings screen.
+  /// Live listener so newly completed rides and tips appear automatically.
+  /// Uses equality filters only (no composite Firestore index required) and
+  /// sorts the recent trips client-side.
   void _listenToEarnings(String driverId) {
     _earningsSub?.cancel();
     _earningsSub = _db
         .collection('rideRequests')
         .where('driverId', isEqualTo: driverId)
         .where('status', isEqualTo: 'completed')
-        .orderBy('createdAt', descending: true)
         .snapshots()
         .listen(
       (snapshot) {
+        _errorMessage = null;
         _applyEarnings(snapshot.docs);
       },
       onError: (e) {
         debugPrint("Error listening to earnings: $e");
+        _errorMessage = "Could not load earnings: $e";
+        notifyListeners();
       },
     );
   }
@@ -113,7 +122,15 @@ class EarningsViewModel extends ChangeNotifier {
       _hoursOnline = duration.inMinutes / 60.0;
     }
 
-    _recentTrips = docs
+    final sorted = List<QueryDocumentSnapshot<Map<String, dynamic>>>.from(docs)
+      ..sort((a, b) {
+        final aTime = a['createdAt'] as Timestamp?;
+        final bTime = b['createdAt'] as Timestamp?;
+        if (aTime == null || bTime == null) return 0;
+        return bTime.compareTo(aTime);
+      });
+
+    _recentTrips = sorted
         .take(10)
         .map((doc) => RideRequest.fromFirestore(doc))
         .toList();
@@ -124,8 +141,12 @@ class EarningsViewModel extends ChangeNotifier {
   Future<void> refresh() async {
     final uid = _authService.currentUser?.uid;
     if (uid != null) {
-      _driverProfile = await _databaseService.getDriverProfile(uid);
-      _rating = _driverProfile?.rating ?? 0.0;
+      try {
+        _driverProfile = await _databaseService.getDriverProfile(uid);
+        _rating = _driverProfile?.rating ?? 0.0;
+      } catch (e) {
+        debugPrint("Error refreshing driver profile for earnings: $e");
+      }
       _listenToEarnings(uid);
     }
     notifyListeners();

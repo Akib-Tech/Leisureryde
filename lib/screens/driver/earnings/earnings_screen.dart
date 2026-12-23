@@ -29,6 +29,12 @@ class EarningsScreen extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
+                  if (vm.errorMessage != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(vm.errorMessage!,
+                          style: const TextStyle(color: Colors.red)),
+                    ),
                   // --- Summary Card ---
                   Card(
                     color: theme.primaryColor,
@@ -54,10 +60,10 @@ class EarningsScreen extends StatelessWidget {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                             children: [
-                              _breakdownColumn('Fares (55%)',
+                              _breakdownColumn('Fares',
                                   fmt.format(vm.totalFareEarnings),
                                   theme.colorScheme.onPrimary),
-                              _breakdownColumn('Tips (100%)',
+                              _breakdownColumn('Tips',
                                   fmt.format(vm.totalTips),
                                   theme.colorScheme.onPrimary),
                             ],
@@ -169,12 +175,12 @@ class EarningsScreen extends StatelessWidget {
             ),
             const Divider(height: 16),
             _detailRow('Total fare', fmt.format(fare)),
-            _detailRow('Your fare share (55%)', fmt.format(fareEarnings),
+            _detailRow('Fare share', fmt.format(fareEarnings),
                 valueColor: Colors.green),
-            _detailRow('Platform fee (45%)', '- ${fmt.format(platformFee)}',
+            _detailRow('Platform fee', '- ${fmt.format(platformFee)}',
                 valueColor: Colors.grey),
             if (tip > 0)
-              _detailRow('Tip (100% to you)', fmt.format(tip),
+              _detailRow('Tip', fmt.format(tip),
                   valueColor: Colors.amber),
             const SizedBox(height: 4),
             _detailRow('Total earned', fmt.format(total),

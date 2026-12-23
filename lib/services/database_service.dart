@@ -148,15 +148,26 @@ class DatabaseService {
 
   Stream<List<DocumentSnapshot>> getTodaysTripsStream(String driverId) {
     final now = DateTime.now();
-    final startOfDay = Timestamp.fromDate(DateTime(now.year, now.month, now.day));
+    final startOfDay = DateTime(now.year, now.month, now.day);
 
+    // Only filter on driverId in Firestore (single-field query — no composite
+    // index required). Status and date are filtered client-side so today's
+    // earnings work immediately without creating a Firestore index.
     return _db
         .collection('rideRequests')
         .where('driverId', isEqualTo: driverId)
-        .where('status', whereIn: ['completed', 'cancelled'])
-        .where('createdAt', isGreaterThanOrEqualTo: startOfDay)
         .snapshots()
-        .map((snapshot) => snapshot.docs);
+        .map((snapshot) => snapshot.docs.where((doc) {
+              final data = doc.data() as Map<String, dynamic>?;
+              if (data == null) return false;
+              final status = data['status'];
+              if (status != 'completed' && status != 'cancelled') return false;
+              final createdAt = data['createdAt'];
+              if (createdAt is Timestamp) {
+                return !createdAt.toDate().isBefore(startOfDay);
+              }
+              return true;
+            }).toList());
   }
 
   Future<void> updateUserProfileData(String uid, Map<String, dynamic> data) async {
