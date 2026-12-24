@@ -21,11 +21,7 @@ class TipDialog extends StatefulWidget {
 }
 
 class _TipDialogState extends State<TipDialog> {
-  double? _selectedTip;
   final TextEditingController _customController = TextEditingController();
-  bool _isCustom = false;
-
-  static const _presets = [1.0, 2.0, 5.0, 10.0];
 
   @override
   void dispose() {
@@ -33,12 +29,8 @@ class _TipDialogState extends State<TipDialog> {
     super.dispose();
   }
 
-  double? get _effectiveTip {
-    if (_isCustom) {
-      return double.tryParse(_customController.text.trim());
-    }
-    return _selectedTip;
-  }
+  double? get _effectiveTip =>
+      double.tryParse(_customController.text.trim());
 
   @override
   Widget build(BuildContext context) {
@@ -82,59 +74,14 @@ class _TipDialogState extends State<TipDialog> {
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 20),
-              // Preset tip amounts
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                alignment: WrapAlignment.center,
-                children: _presets.map((amount) {
-                  final isSelected = !_isCustom && _selectedTip == amount;
-                  return GestureDetector(
-                    onTap: widget.isSubmitting
-                        ? null
-                        : () => setState(() {
-                              _selectedTip = amount;
-                              _isCustom = false;
-                              _customController.clear();
-                            }),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 150),
-                      width: 64,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: isSelected
-                            ? theme.primaryColor
-                            : theme.primaryColor.withOpacity(0.08),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: isSelected
-                              ? theme.primaryColor
-                              : Colors.grey.shade300,
-                          width: 1.5,
-                        ),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        "\$${amount.toStringAsFixed(0)}",
-                        style: TextStyle(
-                          color: isSelected ? Colors.white : theme.primaryColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 14),
-              // Custom tip field
+              // Custom tip amount only
               TextField(
                 controller: _customController,
                 enabled: !widget.isSubmitting,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
                 decoration: InputDecoration(
-                  hintText: "Custom amount",
+                  hintText: "Enter tip amount",
                   prefixText: "\$ ",
                   contentPadding: const EdgeInsets.symmetric(
                       horizontal: 14, vertical: 12),
@@ -148,12 +95,7 @@ class _TipDialogState extends State<TipDialog> {
                         BorderSide(color: theme.primaryColor, width: 2),
                   ),
                 ),
-                onChanged: (val) {
-                  setState(() {
-                    _isCustom = val.isNotEmpty;
-                    if (_isCustom) _selectedTip = null;
-                  });
-                },
+                onChanged: (_) => setState(() {}),
               ),
               if (widget.errorMessage != null) ...[
                 const SizedBox(height: 10),

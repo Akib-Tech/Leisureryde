@@ -7,13 +7,13 @@ class FareCalculationService {
   static const double _bookingFee = 4.25;
   static const double _minTripEarnings = 6.50;
 
-  static const double taxRate = 0.07;
+  static const double taxRate = 0.06;
   static const double driverShareRate = 0.55;
 
-  /// Pre-tax amount from a total that already includes 7% tax.
+  /// Pre-tax amount from a total that already includes 6% tax.
   static double subtotalFromTotal(double total) => total / (1 + taxRate);
 
-  /// Tax portion of a total that already includes 7% tax.
+  /// Tax portion of a total that already includes 6% tax.
   static double taxFromTotal(double total) => total - subtotalFromTotal(total);
 
   /// Driver's 55% share of the total fare.
