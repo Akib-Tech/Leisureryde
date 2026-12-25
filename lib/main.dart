@@ -1,6 +1,7 @@
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:leisureryde/services/auth_service.dart';
@@ -85,36 +86,63 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
-  await setupLocator();
+  // Surface errors without letting a single async startup callback terminate
+  // the app on iOS (App Review reports these as "crashed on launch").
+  FlutterError.onError = (FlutterErrorDetails details) {
+    FlutterError.presentError(details);
+    debugPrint('FlutterError: ${details.exception}\n${details.stack}');
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    debugPrint('Uncaught async error during app run: $error\n$stack');
+    return true;
+  };
 
-  const AndroidInitializationSettings androidInit =
-      AndroidInitializationSettings('@mipmap/ic_launcher');
-  const DarwinInitializationSettings iosInit = DarwinInitializationSettings(
-    requestAlertPermission: false,
-    requestBadgePermission: false,
-    requestSoundPermission: false,
-  );
-  await _local.initialize(
-    const InitializationSettings(android: androidInit, iOS: iosInit),
-  );
+  try {
+    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  } catch (error, stack) {
+    debugPrint('Firebase.initializeApp failed: $error\n$stack');
+  }
 
-  // Android 13+ runtime notification permission.
-  await _local
-      .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>()
-      ?.requestNotificationsPermission();
+  try {
+    await setupLocator();
+  } catch (error, stack) {
+    debugPrint('setupLocator failed: $error\n$stack');
+  }
 
-  FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+  try {
+    const AndroidInitializationSettings androidInit =
+        AndroidInitializationSettings('@mipmap/ic_launcher');
+    const DarwinInitializationSettings iosInit = DarwinInitializationSettings(
+      requestAlertPermission: false,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
+    );
+    await _local.initialize(
+      const InitializationSettings(android: androidInit, iOS: iosInit),
+    );
 
-  FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-    final title = message.data['title'] ?? message.notification?.title;
-    final body = message.data['body'] ?? message.notification?.body;
-    if (title != null || body != null) {
-      _showGrouped(_local, _nextNotifId++, title as String?, body as String?);
-    }
-  });
+    // Android 13+ runtime notification permission.
+    await _local
+        .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>()
+        ?.requestNotificationsPermission();
+
+    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+
+    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+      final title = message.data['title'] ?? message.notification?.title;
+      final body = message.data['body'] ?? message.notification?.body;
+      if (title != null || body != null) {
+        _showGrouped(_local, _nextNotifId++, title as String?, body as String?)
+            .catchError((error) {
+          debugPrint('Foreground notification error: $error');
+        });
+      }
+    });
+  } catch (error, stack) {
+    debugPrint('Notification setup failed: $error\n$stack');
+  }
 
   runApp(const MyApp());
 }

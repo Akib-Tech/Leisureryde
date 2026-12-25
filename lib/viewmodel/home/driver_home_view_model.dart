@@ -162,7 +162,11 @@ class DriverHomeViewModel extends ChangeNotifier {
     _isLoading = true;
     notifyListeners();
 
-    await mapViewModel.initialize();
+    try {
+      await mapViewModel.initialize();
+    } catch (error, stack) {
+      debugPrint("DriverHomeViewModel: map init error: $error\n$stack");
+    }
 
     final user = _authService.currentUser;
     if (user == null) {
@@ -256,6 +260,8 @@ class DriverHomeViewModel extends ChangeNotifier {
             );
       });
       notifyListeners();
+    }, onError: (error) {
+      debugPrint('DriverHomeViewModel: today stats stream error: $error');
     });
 
     _pendingReqSub = _rideService.getRideRequestsStream().listen((rides) {
@@ -266,6 +272,8 @@ class DriverHomeViewModel extends ChangeNotifier {
 
 
       notifyListeners();
+    }, onError: (error) {
+      debugPrint('DriverHomeViewModel: pending requests stream error: $error');
     });
 
     final lastOnlineTimestamp = _driverProfile!.lastWentOnlineAt;

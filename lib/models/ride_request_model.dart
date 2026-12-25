@@ -263,9 +263,11 @@ class RideRequest {
         orElse: () => RideType.instant,
       ),
       scheduledFor: (data['scheduledFor'] as Timestamp?)?.toDate(),
-      estimatedDistanceMeters: (data['estimatedDistanceMeters'] ?? 0) as int,
+      estimatedDistanceMeters:
+          ((data['estimatedDistanceMeters'] as num?) ?? 0).toInt(),
       estimatedDistanceText: (data['estimatedDistanceText'] ?? '') as String,
-      estimatedDurationSeconds: (data['estimatedDurationSeconds'] ?? 0) as int,
+      estimatedDurationSeconds:
+          ((data['estimatedDurationSeconds'] as num?) ?? 0).toInt(),
       estimatedDurationText: (data['estimatedDurationText'] ?? '') as String,
       estimatedArrivalTime:
           (data['estimatedArrivalTime'] as Timestamp?)?.toDate(),

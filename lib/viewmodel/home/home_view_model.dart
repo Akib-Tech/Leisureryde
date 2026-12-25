@@ -208,17 +208,13 @@ class HomeViewModel extends ChangeNotifier {
     _isLoading = true;
     notifyListeners();
 
-    await mapViewModel.initialize();
-    await _initializeIcons();
-
-    final uid = _auth.currentUser?.uid;
-    if (uid == null) {
-      _isLoading = false;
-      notifyListeners();
-      return;
-    }
-
     try {
+      await mapViewModel.initialize();
+      await _initializeIcons();
+
+      final uid = _auth.currentUser?.uid;
+      if (uid == null) return;
+
       final results = await Future.wait([
         _db.getUserProfile(uid),
         _db.getSavedPlaces(uid),
@@ -247,8 +243,14 @@ class HomeViewModel extends ChangeNotifier {
   }
 
   Future<void> _initializeIcons() async {
-    _greenCarIcon = await getMarkerIcon('assets/icons/bluecar.png', 96);
-    mapViewModel.setDriverIcon(_greenCarIcon!);
+    try {
+      _greenCarIcon = await getMarkerIcon('assets/icons/bluecar.png', 96);
+      if (_greenCarIcon != null) {
+        mapViewModel.setDriverIcon(_greenCarIcon!);
+      }
+    } catch (error, stack) {
+      debugPrint("HomeViewModel: failed to load marker icon: $error\n$stack");
+    }
   }
 
   void _onPaymentStateChanged() {
@@ -296,6 +298,8 @@ class HomeViewModel extends ChangeNotifier {
         ..clear()
         ..addAll(markers);
       notifyListeners();
+    }, onError: (error) {
+      debugPrint('HomeViewModel: online drivers stream error: $error');
     });
   }
 
@@ -736,28 +740,34 @@ notifyListeners();
 
     // Re-initialize the map when the user returns from OS Settings after
     // granting location permission (currentPosition will be null until then).
-    if (mapViewModel.currentPosition == null) {
-      _isLoading = true;
-      notifyListeners();
-      await mapViewModel.initialize();
-      _isLoading = false;
-      notifyListeners();
-    } else {
-      // Force the map controller to redraw its tiles — fixes the iOS blank/static
-      // map that occurs when the GL rendering context is suspended in background.
-      await mapViewModel.refreshMap();
-    }
-
-    final uid = _auth.currentUser?.uid;
-    if (uid == null) return;
-
-    if (_isRefreshing) return;
-    _isRefreshing = true;
-
     try {
-      await _checkForActiveRide();
-    } finally {
-      _isRefreshing = false;
+      if (mapViewModel.currentPosition == null) {
+        _isLoading = true;
+        notifyListeners();
+        await mapViewModel.initialize();
+        _isLoading = false;
+        notifyListeners();
+      } else {
+        // Force the map controller to redraw its tiles — fixes the iOS blank/static
+        // map that occurs when the GL rendering context is suspended in background.
+        await mapViewModel.refreshMap();
+      }
+
+      final uid = _auth.currentUser?.uid;
+      if (uid == null) return;
+
+      if (_isRefreshing) return;
+      _isRefreshing = true;
+
+      try {
+        await _checkForActiveRide();
+      } finally {
+        _isRefreshing = false;
+      }
+    } catch (error, stack) {
+      _isLoading = false;
+      debugPrint('HomeViewModel.refreshOnScreenResume failed: $error\n$stack');
+      notifyListeners();
     }
   }
 

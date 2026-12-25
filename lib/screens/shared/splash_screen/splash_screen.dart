@@ -1,5 +1,7 @@
 // ignore_for_file: use_build_context_synchronously, duplicate_ignore
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:leisureryde/app/service_locator.dart';
 import 'package:leisureryde/screens/shared/main_screen/main_screen.dart';
@@ -40,34 +42,52 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
   }
 
   Future<void> _initializeApp() async {
-    _animationController.forward();
-    final minSplashTime = Future.delayed(const Duration(seconds: 3));
-    final appInit = Provider.of<AuthService>(context, listen: false).tryAutoLogin();
-    await Future.wait([minSplashTime, appInit]);
+    try {
+      _animationController.forward();
+      final minSplashTime = Future.delayed(const Duration(seconds: 3));
+      final appInit =
+          Provider.of<AuthService>(context, listen: false).tryAutoLogin();
+      await Future.wait([minSplashTime, appInit]);
 
-    if (mounted) {
+      if (!mounted) return;
       final authService = Provider.of<AuthService>(context, listen: false);
 
       if (authService.isLoggedIn) {
         final uid = authService.currentUser!.uid;
-        locator<NotificationService>().initialize(uid);
+        // Best-effort: don't await (permission/token work can block on iOS)
+        // and attach an error handler so an async failure can't crash launch.
+        locator<NotificationService>().initialize(uid).catchError((error) {
+          debugPrint("NotificationService.initialize failed on launch: $error");
+        });
 
-        final role = await authService.getCurrentUserRole();
+        UserRole role = UserRole.user;
+        try {
+          role = await authService.getCurrentUserRole().timeout(
+                const Duration(seconds: 10),
+              );
+        } catch (error) {
+          debugPrint("getCurrentUserRole failed on launch: $error");
+        }
 
+        if (!mounted) return;
         if (role == UserRole.admin) {
-          // Navigate to Admin Dashboard
-          // ignore: use_build_context_synchronously
           Navigator.of(context).pushReplacement(
             MaterialPageRoute(builder: (_) => const AdminHomePage()),
           );
         } else {
-          // Navigate to Main App (for users and drivers)
           Navigator.of(context).pushReplacement(
             MaterialPageRoute(builder: (_) => const MainScreen()),
           );
         }
       } else {
         // Not logged in, go to welcome
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const WelcomePage()),
+        );
+      }
+    } catch (error, stack) {
+      debugPrint("SplashScreen._initializeApp failed: $error\n$stack");
+      if (mounted) {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (_) => const WelcomePage()),
         );

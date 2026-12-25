@@ -48,8 +48,7 @@ class DirectionsService {
             if (legs.isEmpty) return null;
 
             // Decode polyline
-            final polylinePoints = PolylinePoints();
-            final polylineResult = polylinePoints.decodePolyline(
+            final polylineResult = PolylinePoints.decodePolyline(
               route['overview_polyline']['points'],
             );
 

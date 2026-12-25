@@ -272,9 +272,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                   )
                                 : null);
                         if (pos != null) {
+                          double zoom = 15.0;
+                          try {
+                            zoom = _osmMapController.camera.zoom;
+                          } catch (_) {
+                            // Map not attached yet; keep default zoom.
+                          }
                           _osmMapController.move(
                             ll.LatLng(pos.latitude, pos.longitude),
-                            _osmMapController.zoom,
+                            zoom,
                           );
                         }
                       },
