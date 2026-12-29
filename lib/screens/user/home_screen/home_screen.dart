@@ -15,7 +15,6 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../../app/service_locator.dart';
 import '../../../models/route_selection.dart';
 import '../../../services/fare_calculation_service.dart';
-import '../../../models/user_profile.dart';
 import '../../../services/place_service.dart'; // For PlaceDetails
 import '../../../viewmodel/home/home_view_model.dart'; // Your HomeViewModel
 import '../../../widgets/custom_loading_indicator.dart';
@@ -254,7 +253,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             return Stack(
               children: [
                 _buildMap(context, viewModel),
-                _buildHeader(context, viewModel.userProfile!),
+                _buildHeader(context, viewModel),
+                if (viewModel.activeRides.isNotEmpty &&
+                    (viewModel.activeRides.length > 1 ||
+                        viewModel.isBookingFlow))
+                  _buildActiveRidesChips(context, viewModel),
                 if (viewModel.mapViewModel.isUserInteracting &&
                     viewModel.currentStep == HomeStep.activeTrip)
                   Positioned(
@@ -402,8 +405,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildHeader(BuildContext context, UserProfile user) {
+  Widget _buildHeader(BuildContext context, HomeViewModel viewModel) {
     final theme = Theme.of(context);
+    final user = viewModel.userProfile!;
     return Positioned(
       top: 0,
       left: 0,
@@ -442,6 +446,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ],
                 ),
               ),
+              if (viewModel.activeRides.isNotEmpty &&
+                  !viewModel.isBookingFlow) ...[
+                IconButton(
+                  icon: const Icon(Icons.add_road),
+                  tooltip: 'Book another ride',
+                  color: theme.primaryColor,
+                  onPressed: viewModel.startNewBooking,
+                ),
+                const SizedBox(width: 4),
+              ],
               CircleAvatar(
                 radius: 22,
                 backgroundColor: theme.primaryColor.withOpacity(0.1),
@@ -462,6 +476,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// Row of chips letting the passenger switch which active ride is shown
+  /// in the bottom card / on the map. Shown when multiple rides are active,
+  /// or while booking another ride so they can jump back to an existing one.
+  Widget _buildActiveRidesChips(
+      BuildContext context, HomeViewModel viewModel) {
+    final rides = viewModel.activeRides;
+    return Positioned(
+      top: MediaQuery.of(context).padding.top + 92,
+      left: 0,
+      right: 0,
+      child: SizedBox(
+        height: 40,
+        child: ListView.separated(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          scrollDirection: Axis.horizontal,
+          itemCount: rides.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 8),
+          itemBuilder: (context, index) {
+            final ride = rides[index];
+            final isSelected = !viewModel.isBookingFlow &&
+                ride.id == viewModel.currentRideId;
+            return ChoiceChip(
+              label: Text("Trip ${index + 1}"),
+              selected: isSelected,
+              onSelected: (_) => viewModel.selectActiveRide(ride.id),
+              selectedColor: Theme.of(context).primaryColor,
+              backgroundColor: Colors.white,
+              labelStyle: TextStyle(
+                color: isSelected ? Colors.white : Colors.black87,
+                fontWeight: FontWeight.bold,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _buildBottomCardContent(BuildContext context, HomeViewModel viewModel) {
     switch (viewModel.currentStep) {
       case HomeStep.initial:
@@ -476,17 +528,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return _buildPaymentCardContent(context, viewModel);
       case HomeStep.findingDriver:
         return const FindingDriverCard(key: ValueKey(HomeStep.findingDriver));
-      case HomeStep.scheduledRide:
-        return ScheduledTripCard(rideId: viewModel.currentRideId!,);
-      case HomeStep.activeTrip:
-        debugPrint("Page already in active trip mode");
-        return ActiveTripCard(
-          key: const ValueKey(HomeStep.activeTrip),
-          rideId: viewModel.currentRideId ?? '',
+      case HomeStep.scheduledRide: {
+        final scheduledRideId = viewModel.currentRideId;
+        if (scheduledRideId == null) return const SizedBox.shrink();
+        return ScheduledTripCard(
+          key: ValueKey('scheduled-$scheduledRideId'),
+          rideId: scheduledRideId,
           onCollapseChanged: (isCollapsed) {
             setState(() => _isActiveTripCardCollapsed = isCollapsed);
           },
         );
+      }
+      case HomeStep.activeTrip: {
+        debugPrint("Page already in active trip mode");
+        final activeRideId = viewModel.currentRideId ?? '';
+        return ActiveTripCard(
+          key: ValueKey('activeTrip-$activeRideId'),
+          rideId: activeRideId,
+          onCollapseChanged: (isCollapsed) {
+            setState(() => _isActiveTripCardCollapsed = isCollapsed);
+          },
+        );
+      }
     }
   }
 
@@ -776,7 +839,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             children: [
               IconButton(
                 icon: const Icon(Icons.arrow_back),
-                onPressed: viewModel.cancelPayment,
+                onPressed:
+                    viewModel.isRequestingRide ? null : viewModel.cancelPayment,
               ),
               Expanded(
                 child: Center(
@@ -818,7 +882,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 20),
           ElevatedButton(
-            onPressed: viewModel.paymentViewModel.isLoading
+            onPressed: (viewModel.paymentViewModel.isLoading ||
+                    viewModel.isRequestingRide)
                 ? null
                 : () => viewModel.proceedToPayment(context), // Re-trigger payment if webview was closed/cancelled
             style: ElevatedButton.styleFrom(
@@ -828,7 +893,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               disabledBackgroundColor: theme.disabledColor,
             ),
-            child: viewModel.paymentViewModel.isLoading
+            child: (viewModel.paymentViewModel.isLoading ||
+                    viewModel.isRequestingRide)
                 ? CircularProgressIndicator(valueColor: AlwaysStoppedAnimation<Color>(theme.colorScheme.onPrimary))
                 : const Text("Confirm & Pay", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
           ),

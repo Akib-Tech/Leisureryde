@@ -266,7 +266,13 @@ class DatabaseService {
       final snapshot = await _db
           .collection('rideRequests')
           .where('userId', isEqualTo: uid)
-          .where('status', whereIn: ['pending', 'accepted', 'enroute', 'ongoing'])
+          .where('status', whereIn: [
+            'pending',
+            'accepted',
+            'enroute',
+            'ongoing',
+            'scheduled',
+          ])
           .orderBy('createdAt', descending: true)
           .get();
 
@@ -280,10 +286,41 @@ class DatabaseService {
     return _db
         .collection('rideRequests')
         .where('userId', isEqualTo: uid)
-        .where('status', whereIn: ['pending', 'accepted', 'enroute', 'ongoing'])
+        .where('status', whereIn: [
+          'pending',
+          'accepted',
+          'enroute',
+          'ongoing',
+          'scheduled',
+        ])
         .orderBy('createdAt', descending: true)
         .snapshots()
         .map((snap) => snap.docs.map((d) => RideRequest.fromFirestore(d)).toList());
+  }
+
+  /// All active/scheduled rides for a passenger. A passenger can have
+  /// multiple concurrent rides (and switch between them in the UI).
+  Future<List<RideRequest>> getUserActiveRides(String uid) async {
+    try {
+      final snapshot = await _db
+          .collection('rideRequests')
+          .where('userId', isEqualTo: uid)
+          .where('status', whereIn: [
+            'pending',
+            'accepted',
+            'enroute',
+            'ongoing',
+            'scheduled',
+          ])
+          .orderBy('createdAt', descending: true)
+          .get();
+
+      return snapshot.docs
+          .map((doc) => RideRequest.fromFirestore(doc))
+          .toList();
+    } catch (e) {
+      return [];
+    }
   }
 
   // Every RideStatus that RideStatusX.isTerminal recognizes — keep in sync

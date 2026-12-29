@@ -27,6 +27,7 @@ const TEST_USERS = [
   "3K8HpLykeOgfcd9LLZM2fizWyNq2",
   "3thmMojTt4brj6JcxrrihVblA6n2",
   "jgitF3Wn9zZa8Kue1nVItjkd7dg2",
+  "eEngUxN6W1Ua1Zwo3hdoiBIm6qz2",
   // "another-tester-uid-2",
 ];
 

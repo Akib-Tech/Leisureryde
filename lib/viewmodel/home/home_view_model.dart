@@ -14,6 +14,7 @@ import 'package:leisureryde/screens/shared/account_screen/saved_places_screen.da
 import 'package:leisureryde/services/auth_service.dart';
 import 'package:leisureryde/services/database_service.dart';
 import 'package:leisureryde/services/fare_calculation_service.dart';
+import 'package:leisureryde/services/directions_service.dart';
 import 'package:leisureryde/services/place_service.dart';
 import 'package:leisureryde/services/ride_service.dart';
 import 'package:cloud_functions/cloud_functions.dart';
@@ -86,9 +87,34 @@ class HomeViewModel extends ChangeNotifier {
   Map<String, Marker> get driverMarkers => _driverMarkers;
   StreamSubscription<QuerySnapshot>? _driverSub;
 
-  String? _rideId;
-  String? get currentRideId => _rideId;
-  StreamSubscription<DocumentSnapshot>? _rideListener;
+  // Multiple rides can be active at once. All active/scheduled rides are
+  // tracked here keyed by ride id; _selectedRideId is whichever one is
+  // currently shown in the bottom card and on the map.
+  final Map<String, RideRequest> _activeRides = {};
+  final Map<String, StreamSubscription<DocumentSnapshot>> _rideSubscriptions = {};
+  final Map<String, RideStatus> _lastAnnouncedStatusByRide = {};
+  final Map<String, DirectionsResult> _rideRoutes = {};
+  String? _selectedRideId;
+
+  List<RideRequest> get activeRides =>
+      _activeRides.values.toList(growable: false);
+  RideRequest? get selectedActiveRide =>
+      _selectedRideId != null ? _activeRides[_selectedRideId] : null;
+  String? get currentRideId => _selectedRideId;
+  bool get hasActiveRides => _activeRides.isNotEmpty;
+
+  /// True while the booking flow (Where To -> payment) is on screen.
+  bool get isBookingFlow =>
+      _currentStep == HomeStep.initial ||
+      _currentStep == HomeStep.routePreview ||
+      _currentStep == HomeStep.rideTypeSelection ||
+      _currentStep == HomeStep.vehicleSelection ||
+      _currentStep == HomeStep.payment;
+
+  /// True when the user explicitly tapped "Book another ride" while one or
+  /// more rides are already active. Keeps resume/cold-start logic from
+  /// yanking them out of the booking flow back to the selected ride.
+  bool _isBookingNewRide = false;
 
   // Cancellation state — set when the driver cancels on the user's behalf
   bool _cancelledByDriver = false;
@@ -138,7 +164,6 @@ class HomeViewModel extends ChangeNotifier {
   final FlutterTts _tts = FlutterTts();
   bool _voiceEnabled = true;
   bool get voiceEnabled => _voiceEnabled;
-  RideStatus? _lastAnnouncedStatus;
 
   void toggleVoice() {
     _voiceEnabled = !_voiceEnabled;
@@ -179,9 +204,11 @@ class HomeViewModel extends ChangeNotifier {
   }
   // ────────────────────────────────────────────────────────────────────────
 
-  // SharedPreferences key — only used to persist the rideId across cold starts.
-  // The step is ALWAYS derived from Firestore, never from SharedPreferences.
+  // SharedPreferences keys — persist the active ride ids and which one was
+  // selected across cold starts. The step is ALWAYS derived from Firestore,
+  // never from SharedPreferences.
   static const String _kCurrentRideId = 'home_current_ride_id';
+  static const String _kActiveRideIds = 'home_active_ride_ids';
 
   HomeViewModel() {
     _tts.setLanguage('en-US');
@@ -190,10 +217,16 @@ class HomeViewModel extends ChangeNotifier {
     _initialize();
   }
 
-  Future<void> _saveRideId(String? rideId) async {
+  Future<void> _saveActiveRideState() async {
     final prefs = await SharedPreferences.getInstance();
-    if (rideId != null) {
-      await prefs.setString(_kCurrentRideId, rideId);
+    final ids = _activeRides.keys.toList();
+    if (ids.isEmpty) {
+      await prefs.remove(_kActiveRideIds);
+    } else {
+      await prefs.setStringList(_kActiveRideIds, ids);
+    }
+    if (_selectedRideId != null && _selectedRideId!.isNotEmpty) {
+      await prefs.setString(_kCurrentRideId, _selectedRideId!);
     } else {
       await prefs.remove(_kCurrentRideId);
     }
@@ -202,6 +235,17 @@ class HomeViewModel extends ChangeNotifier {
   Future<String?> _loadSavedRideId() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(_kCurrentRideId);
+  }
+
+  Future<List<String>> _loadSavedRideIds() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = <String>[];
+    final selected = prefs.getString(_kCurrentRideId);
+    if (selected != null && selected.isNotEmpty) saved.add(selected);
+    for (final id in prefs.getStringList(_kActiveRideIds) ?? const <String>[]) {
+      if (id.isNotEmpty && !saved.contains(id)) saved.add(id);
+    }
+    return saved;
   }
 
   Future<void> _initialize() async {
@@ -228,10 +272,10 @@ class HomeViewModel extends ChangeNotifier {
       _savedPlaces = results[1] as List<SavedPlace>;
       _recentDestinations = results[2] as List<RideDestination>;
 
-      _listenToOnlineDrivers();
+      _ensureOnlineDriversListening();
 
       // On cold start, check Firestore first.
-      // If Firestore finds nothing, fall back to SharedPreferences rideId
+      // If Firestore finds nothing, fall back to SharedPreferences rideIds
       // to handle the edge case where Firestore is slow.
       await _checkForActiveRide();
     } catch (error, stack) {
@@ -257,7 +301,13 @@ class HomeViewModel extends ChangeNotifier {
 
     switch (_paymentViewModel.state) {
       case PaymentState.success:
-        _currentStep = HomeStep.findingDriver;
+        // When booking an additional ride, stay on the payment card (showing
+        // the loading state driven by _isRequestingRide) until the new ride
+        // document exists. Otherwise FindingDriverCard would briefly point at
+        // the previously selected ride.
+        if (!_isBookingNewRide || _selectedRideId == null) {
+          _currentStep = HomeStep.findingDriver;
+        }
         notifyListeners();
         break;
       case PaymentState.failed:
@@ -274,8 +324,8 @@ class HomeViewModel extends ChangeNotifier {
     }
   }
 
-  void _listenToOnlineDrivers() {
-    _driverSub?.cancel();
+  void _ensureOnlineDriversListening() {
+    if (_driverSub != null) return;
     _driverSub = _db.getOnlineDriversStream().listen((snapshot) {
       final markers = <String, Marker>{};
       for (final doc in snapshot.docs) {
@@ -295,8 +345,16 @@ class HomeViewModel extends ChangeNotifier {
       _driverMarkers
         ..clear()
         ..addAll(markers);
-      notifyListeners();
+      if (!_isDisposed) notifyListeners();
+    }, onError: (error) {
+      debugPrint("HomeViewModel: Online drivers stream error: $error");
     });
+  }
+
+  void _stopOnlineDriversListening() {
+    _driverSub?.cancel();
+    _driverSub = null;
+    _driverMarkers.clear();
   }
 
   Future<void> selectSavedPlace(BuildContext context, String placeName) async {
@@ -383,9 +441,113 @@ class HomeViewModel extends ChangeNotifier {
   void cancelRideSelection() {
     mapViewModel.clearRoute();
     _selectedVehicle = null;
-    _currentStep = HomeStep.initial;
+    _selectedRideType = null;
+    _scheduledDateTime = null;
     _paymentViewModel.resetPayment();
+
+    // If this booking flow was started from an active ride, cancelling it
+    // returns to that ride instead of dropping to the Where To card.
+    if (_isBookingNewRide &&
+        _selectedRideId != null &&
+        _activeRides.containsKey(_selectedRideId)) {
+      _isBookingNewRide = false;
+      final ride = _activeRides[_selectedRideId]!;
+      _currentStep = _stepForRideStatus(ride.status);
+      _applyMapStateForSelectedRide();
+    } else {
+      _currentStep = HomeStep.initial;
+    }
     notifyListeners();
+  }
+
+  /// Leaves the currently displayed ride (keeping it active in the
+  /// background) and opens the booking flow so the passenger can register
+  /// for another ride.
+  void startNewBooking() {
+    _isBookingNewRide = true;
+    _selectedVehicle = null;
+    _selectedRideType = null;
+    _scheduledDateTime = null;
+    _paymentViewModel.resetPayment();
+    mapViewModel.clearRoute();
+    _ensureOnlineDriversListening();
+    _currentStep = HomeStep.initial;
+    notifyListeners();
+  }
+
+  /// Switches which active ride is shown in the bottom card and on the map.
+  /// Other active rides keep updating in the background via their own
+  /// Firestore document subscriptions.
+  void selectActiveRide(String rideId) {
+    if (!_activeRides.containsKey(rideId)) return;
+    if (_selectedRideId == rideId && !_isBookingNewRide && !isBookingFlow) {
+      return;
+    }
+    if (isBookingFlow) {
+      _selectedVehicle = null;
+      _selectedRideType = null;
+      _scheduledDateTime = null;
+      _paymentViewModel.resetPayment();
+    }
+    _selectedRideId = rideId;
+    _isBookingNewRide = false;
+    final ride = _activeRides[rideId]!;
+    _currentStep = _stepForRideStatus(ride.status);
+    _applyMapStateForSelectedRide();
+    _saveActiveRideState();
+    notifyListeners();
+  }
+
+  HomeStep _stepForRideStatus(RideStatus status) {
+    switch (status) {
+      case RideStatus.scheduled:
+        return HomeStep.scheduledRide;
+      case RideStatus.accepted:
+      case RideStatus.enroute:
+      case RideStatus.ongoing:
+        return HomeStep.activeTrip;
+      case RideStatus.pending:
+      default:
+        return HomeStep.findingDriver;
+    }
+  }
+
+  /// Rebuilds the map overlays for whichever ride is currently selected,
+  /// without touching the other active rides' Firestore subscriptions.
+  void _applyMapStateForSelectedRide() {
+    final ride = selectedActiveRide;
+    mapViewModel.clearRoute();
+    if (ride == null) {
+      _ensureOnlineDriversListening();
+      return;
+    }
+    switch (ride.status) {
+      case RideStatus.accepted:
+      case RideStatus.enroute:
+        _restoreCachedRoute(ride.id);
+        _stopOnlineDriversListening();
+        mapViewModel.enableFollowing();
+        break;
+      case RideStatus.ongoing:
+        _stopOnlineDriversListening();
+        mapViewModel.enableFollowing();
+        break;
+      case RideStatus.pending:
+      case RideStatus.scheduled:
+        _restoreCachedRoute(ride.id);
+        _ensureOnlineDriversListening();
+        break;
+      default:
+        _ensureOnlineDriversListening();
+        break;
+    }
+  }
+
+  void _restoreCachedRoute(String rideId) {
+    final route = _rideRoutes[rideId];
+    if (route != null) {
+      mapViewModel.showBookingRoute(route);
+    }
   }
 
   void cancelPayment() {
@@ -441,13 +603,13 @@ class HomeViewModel extends ChangeNotifier {
         debugPrint("✅ Payment successful. Creating ride request...");
         _paymentViewModel.handlePaymentSuccess(sessionData['paymentId']);
 
-       if (_selectedRideType == RideType.instant) {
-  _currentStep = HomeStep.findingDriver;
-} else {
-  _currentStep = HomeStep.scheduledRide;
-}
+        if (!_isBookingNewRide || _selectedRideId == null) {
+          _currentStep = _selectedRideType == RideType.instant
+              ? HomeStep.findingDriver
+              : HomeStep.scheduledRide;
+        }
 
-notifyListeners();
+        notifyListeners();
 
         await _createRideRequestAfterPayment();
       } else {
@@ -531,59 +693,94 @@ notifyListeners();
       if (newRideId == null || newRideId.isEmpty) {
         throw Exception('Ride request was created without an ID.');
       }
-      _rideId = newRideId;
 
-      // Save the rideId to SharedPreferences immediately.
+      final createdRide = rideRequest.copyWith(id: newRideId);
+      _activeRides[newRideId] = createdRide;
+      _rideRoutes[newRideId] = directionsResult;
+      _lastAnnouncedStatusByRide[newRideId] = createdRide.status;
+      _selectedRideId = newRideId;
+      _isBookingNewRide = false;
+
+      // Reset the booking draft (keep the map showing this ride's route).
+      _selectedVehicle = null;
+      _selectedRideType = null;
+      _scheduledDateTime = null;
+      _paymentViewModel.resetPayment();
+
+      // Save the active ride ids to SharedPreferences immediately.
       // This is our cold-start safety net.
-      await _saveRideId(newRideId);
+      await _saveActiveRideState();
 
+      _currentStep = _stepForRideStatus(createdRide.status);
+      _applyMapStateForSelectedRide();
       _listenForRideStatus(newRideId);
     } catch (error) {
       debugPrint("Error creating ride request: $error");
-      _resetRide();
+      _handleBookingFailure();
     } finally {
       _isRequestingRide = false;
       notifyListeners();
     }
   }
 
-  void _listenForRideStatus(String rideId) {
-    // Always cancel the old listener before attaching a new one.
-    // This prevents duplicate listeners stacking up on resume.
-    _rideListener?.cancel();
-    _rideListener = null;
+  void _handleBookingFailure() {
+    _isBookingNewRide = false;
+    _selectedVehicle = null;
+    _selectedRideType = null;
+    _scheduledDateTime = null;
+    _paymentViewModel.resetPayment();
 
+    if (_selectedRideId != null && _activeRides.containsKey(_selectedRideId)) {
+      final ride = _activeRides[_selectedRideId]!;
+      _currentStep = _stepForRideStatus(ride.status);
+      _applyMapStateForSelectedRide();
+    } else {
+      mapViewModel.clearRoute();
+      _ensureOnlineDriversListening();
+      _currentStep = HomeStep.initial;
+    }
+    notifyListeners();
+  }
+
+  void _listenForRideStatus(String rideId) {
+    // Cancel only this ride's previous listener — other active rides must keep
+    // tracking their own status in the background.
+    _rideSubscriptions[rideId]?.cancel();
     debugPrint("🎧 Attaching ride listener for rideId: $rideId");
 
-    _rideListener = _rideService.getRideStream(rideId).listen(
+    _rideSubscriptions[rideId] = _rideService.getRideStream(rideId).listen(
       (snapshot) {
         if (!snapshot.exists) {
-          debugPrint("❌ Ride document no longer exists — resetting.");
-          _resetRide();
+          debugPrint("❌ Ride document no longer exists — removing ride.");
+          _removeActiveRide(rideId);
           return;
         }
 
         final data = snapshot.data() as Map<String, dynamic>;
+        final ride = RideRequest.fromFirestore(snapshot);
         final rawStatus = data['status'] ?? 'pending';
-        final status = RideStatus.fromString(rawStatus);
+        final status = ride.status;
 
         debugPrint(
-            "🔥 RIDE STATUS → Raw: '$rawStatus' | Enum: ${status.name} | Step: ${_currentStep.name}");
+            "🔥 RIDE STATUS ($rideId) → Raw: '$rawStatus' | Enum: ${status.name} | Step: ${_currentStep.name}");
 
-        if (status != _lastAnnouncedStatus) {
-          _lastAnnouncedStatus = status;
+        if (_lastAnnouncedStatusByRide[rideId] != status) {
+          _lastAnnouncedStatusByRide[rideId] = status;
           _announceRideStatus(status, data);
         }
 
         if (status.isTerminal) {
-          debugPrint("🛑 Terminal status — resetting ride.");
           if (status == RideStatus.cancelled_by_driver) {
             // Keep the listener alive and re-queue the ride so another driver
-            // can accept it. Do NOT call _resetRide() here — that would orphan
+            // can accept it. Do NOT remove the ride here — that would orphan
             // the pending ride with no one tracking it.
             _cancelledByDriver = true;
             _cancelledByDriverName = data['driverName'] as String?;
-            _currentStep = HomeStep.findingDriver;
+            _activeRides[rideId] = ride.copyWith(status: RideStatus.pending);
+            if (_selectedRideId == rideId && !_isBookingNewRide) {
+              _currentStep = HomeStep.findingDriver;
+              _applyMapStateForSelectedRide();
+            }
             _refindDriver(rideId);
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (!_isDisposed) notifyListeners();
@@ -598,129 +795,207 @@ notifyListeners();
               _showTipDialog = true; // tip first, then rating
             }
           }
-          _resetRide();
+          debugPrint("🛑 Terminal status — removing ride $rideId.");
+          _removeActiveRide(rideId);
           return;
         }
 
-        // Map pending/scheduled to the correct UI step.
-        if (status == RideStatus.pending) {
-          if (_currentStep != HomeStep.findingDriver) {
-            _currentStep = HomeStep.findingDriver;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!_isDisposed) notifyListeners();
-            });
-          }
-          return;
+        _activeRides[rideId] = ride;
+
+        // A ride discovered from the cold-start fallback becomes selectable as
+        // soon as its first live snapshot arrives. Never do this while the
+        // passenger is deliberately booking another ride.
+        if (!_isBookingNewRide &&
+            (_selectedRideId == null ||
+                !_activeRides.containsKey(_selectedRideId))) {
+          _selectedRideId = rideId;
         }
 
-        if (status == RideStatus.scheduled) {
-          if (_currentStep != HomeStep.scheduledRide) {
-            _currentStep = HomeStep.scheduledRide;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!_isDisposed) notifyListeners();
-            });
+        final isSelected =
+            _selectedRideId == rideId && !_isBookingNewRide;
+
+        if (isSelected) {
+          final newStep = _stepForRideStatus(status);
+          if (newStep != _currentStep) {
+            _currentStep = newStep;
+            _applyMapStateForSelectedRide();
           }
-          return;
+          // Same-card transitions (e.g. accepted -> enroute -> ongoing) are
+          // handled by ActiveTripViewModel on the map.
         }
 
-        // Driver accepted or trip is underway → switch to ActiveTrip card.
-        if (status == RideStatus.accepted ||
-            status == RideStatus.enroute ||
-            status == RideStatus.ongoing) {
-          if (_currentStep != HomeStep.activeTrip) {
-            debugPrint("✅ Switching to ActiveTripCard.");
-            _currentStep = HomeStep.activeTrip;
-            _rideId = rideId;
+        _saveActiveRideState();
 
-            // Stop showing all online drivers — the assigned driver will be
-            // tracked individually by ActiveTripViewModel via updateDriverPosition.
-            _driverSub?.cancel();
-            _driverMarkers.clear();
-
-            // Enable camera-following without opening a second Firestore listener.
-            // ActiveTripViewModel already subscribes to drivers/{id} and calls
-            // mapViewModel.updateDriverPosition() on every GPS tick; that method
-            // checks _isFollowingDriver to decide whether to move the camera.
-            mapViewModel.enableFollowing();
-
-            // Safe notify — schedule after current build frame completes.
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!_isDisposed) notifyListeners();
-            });
-          }
+        if (!_isDisposed) {
+          // Safe notify — schedule after current build frame completes.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!_isDisposed) notifyListeners();
+          });
         }
       },
       onError: (error) {
-        debugPrint("❌ Ride listener error: $error");
+        debugPrint("❌ Ride listener error ($rideId): $error");
       },
     );
   }
 
-  Future<void> cancelRide() async {
-    if (_rideId != null) {
-      await _rideService.cancelRide(_rideId!, cancelledBy: 'user');
+  /// Removes a ride from the active set (cancelled/completed/deleted) and,
+  /// if it was the selected one, falls back to another active ride rather
+  /// than dropping the passenger to the booking screen while other rides
+  /// are still active.
+  void _removeActiveRide(String rideId) {
+    final wasSelected = _selectedRideId == rideId;
+    _activeRides.remove(rideId);
+    _rideSubscriptions.remove(rideId)?.cancel();
+    _rideRoutes.remove(rideId);
+    _lastAnnouncedStatusByRide.remove(rideId);
+
+    if (wasSelected) {
+      if (_activeRides.isNotEmpty) {
+        _selectedRideId = _activeRides.keys.first;
+        if (!_isBookingNewRide) {
+          final ride = _activeRides[_selectedRideId]!;
+          _currentStep = _stepForRideStatus(ride.status);
+          _applyMapStateForSelectedRide();
+        }
+      } else {
+        _selectedRideId = null;
+        if (!_isBookingNewRide) {
+          _resetToInitialAfterNoRides();
+        }
+      }
+    } else if (_activeRides.isEmpty && !_isBookingNewRide) {
+      _selectedRideId = null;
+      if (!isBookingFlow) {
+        _resetToInitialAfterNoRides();
+      }
     }
-    _resetRide();
+
+    _saveActiveRideState();
+    if (!_isDisposed) notifyListeners();
   }
 
-  void _resetRide() {
-    _rideListener?.cancel();
-    _rideListener = null;
-    _rideId = null;
+  void _resetToInitialAfterNoRides() {
+    _selectedRideId = null;
+    _isBookingNewRide = false;
     _selectedVehicle = null;
-    _lastAnnouncedStatus = null;
-    mapViewModel.clearRoute();
+    _selectedRideType = null;
+    _scheduledDateTime = null;
     _currentStep = HomeStep.initial;
     _paymentViewModel.resetPayment();
-    _saveRideId(null);
+    mapViewModel.clearRoute();
     // Resume showing nearby drivers now that no trip is active.
-    _listenToOnlineDrivers();
+    _ensureOnlineDriversListening();
+    _saveActiveRideState();
     if (!_isDisposed) notifyListeners();
+  }
+
+  Future<void> cancelRide() async {
+    final rideId = _selectedRideId;
+    if (rideId != null) {
+      await _rideService.cancelRide(rideId, cancelledBy: 'user');
+      _removeActiveRide(rideId);
+    }
   }
 
   Future<void> _checkForActiveRide() async {
     final uid = _auth.currentUser?.uid;
     if (uid == null) return;
 
-    // Step 1: Ask Firestore if there's an active ride for this user right now.
-    String? activeRideId = await _db.getUserCurrentRide(uid);
+    // Step 1: Ask Firestore for ALL active rides for this user right now.
+    List<RideRequest> activeRides = [];
+    try {
+      activeRides = await _db.getUserActiveRides(uid);
+    } catch (error) {
+      debugPrint("HomeViewModel: Error loading active rides: $error");
+    }
 
-    // Step 2: If Firestore returns nothing, fall back to the saved rideId.
+    // Step 2: If Firestore returns nothing, fall back to the saved ride ids.
     // This handles the edge case where the app was killed mid-ride and
     // Firestore hasn't been queried yet.
-    if (activeRideId == null || activeRideId.isEmpty) {
-      activeRideId = await _loadSavedRideId();
+    if (activeRides.isEmpty) {
+      final savedIds = await _loadSavedRideIds();
       debugPrint(
-          "🔁 Firestore had no active ride. SharedPrefs fallback: $activeRideId");
-    }
-
-    if (activeRideId != null && activeRideId.isNotEmpty) {
-      // There's an active ride — always re-attach the listener.
-      // Do NOT trust the saved step. Let the Firestore listener determine
-      // the correct step based on the real ride status.
-      _rideId = activeRideId;
-      await _saveRideId(activeRideId);
-      _listenForRideStatus(activeRideId);
-
-      // Show FindingDriver while we wait for the first listener tick.
-      // The listener will immediately correct to activeTrip, scheduledRide, or
-      // findingDriver based on the actual Firestore status.
-      if (_currentStep == HomeStep.initial) {
-        _currentStep = HomeStep.findingDriver;
-        notifyListeners();
+          "🔁 Firestore had no active rides. SharedPrefs fallback: $savedIds");
+      if (savedIds.isNotEmpty) {
+        for (final id in savedIds) {
+          if (!_rideSubscriptions.containsKey(id)) {
+            _listenForRideStatus(id);
+          }
+        }
+        _selectedRideId ??= savedIds.first;
+        if (!_isBookingNewRide && _currentStep == HomeStep.initial) {
+          // Show FindingDriver while we wait for the first listener tick.
+          // The listener will correct to activeTrip, scheduledRide, or
+          // findingDriver based on the actual Firestore status.
+          _currentStep = HomeStep.findingDriver;
+          notifyListeners();
+        }
+        debugPrint("✅ Fallback active ride ids: $savedIds");
+        return;
       }
 
-      debugPrint("✅ Active ride found: $activeRideId");
-    } else {
-      // No active ride anywhere — make sure we're on the initial screen.
-      // But only reset if we're not mid-booking (selecting route/vehicle/payment).
+      // No active ride anywhere — make sure we're on the initial screen,
+      // unless the passenger is already mid-booking (route/vehicle/payment).
       if (_currentStep == HomeStep.findingDriver ||
-          _currentStep == HomeStep.activeTrip) {
-        _currentStep = HomeStep.initial;
-        notifyListeners();
+          _currentStep == HomeStep.activeTrip ||
+          _currentStep == HomeStep.scheduledRide) {
+        _resetToInitialAfterNoRides();
       }
       debugPrint("ℹ️ No active ride found.");
+      return;
     }
+
+    final previousSelectedId = _selectedRideId;
+
+    // Seed/refresh active rides and attach one doc listener per ride.
+    for (final ride in activeRides) {
+      _activeRides[ride.id] = ride;
+      if (!_rideSubscriptions.containsKey(ride.id)) {
+        _listenForRideStatus(ride.id);
+      }
+    }
+
+    final savedSelectedId = await _loadSavedRideId();
+    final savedIds = await _loadSavedRideIds();
+
+    String? target = _selectedRideId;
+    if (target == null || !_activeRides.containsKey(target)) {
+      if (savedSelectedId != null &&
+          _activeRides.containsKey(savedSelectedId)) {
+        target = savedSelectedId;
+      } else {
+        String? match;
+        for (final id in savedIds) {
+          if (_activeRides.containsKey(id)) {
+            match = id;
+            break;
+          }
+        }
+        target = match ?? activeRides.first.id;
+      }
+    }
+    _selectedRideId = target;
+
+    await _saveActiveRideState();
+
+    if (!_isBookingNewRide) {
+      final selected = _activeRides[_selectedRideId];
+      if (selected != null) {
+        final newStep = _stepForRideStatus(selected.status);
+        final selectionChanged = _selectedRideId != previousSelectedId;
+        // Skip resetting the map overlays when resuming on the same ride and
+        // card — clears/restores would momentarily drop the driver marker
+        // that ActiveTripViewModel is already updating.
+        if (selectionChanged || newStep != _currentStep) {
+          _currentStep = newStep;
+          _applyMapStateForSelectedRide();
+        }
+      }
+    }
+
+    debugPrint("✅ Active rides found: ${activeRides.map((r) => r.id).toList()}");
+    notifyListeners();
   }
 
   /// Called when the app comes back from background or the user returns to this screen.
@@ -898,15 +1173,21 @@ void _refindDriver(rideId) async {
   Future<void> resetUserData() async {
     _driverSub?.cancel();
     _driverSub = null;
-    _rideListener?.cancel();
-    _rideListener = null;
+    for (final sub in _rideSubscriptions.values) {
+      sub.cancel();
+    }
+    _rideSubscriptions.clear();
+    _activeRides.clear();
+    _rideRoutes.clear();
+    _lastAnnouncedStatusByRide.clear();
+    _selectedRideId = null;
+    _isBookingNewRide = false;
 
-    await _saveRideId(null);
+    await _saveActiveRideState();
 
     _userProfile = null;
     _savedPlaces = [];
     _recentDestinations = [];
-    _rideId = null;
     _currentStep = HomeStep.initial;
     _cancelledByDriver = false;
     _cancelledByDriverName = null;
@@ -930,7 +1211,10 @@ void _refindDriver(rideId) async {
     _tts.stop();
     mapViewModel.dispose();
     _driverSub?.cancel();
-    _rideListener?.cancel();
+    for (final sub in _rideSubscriptions.values) {
+      sub.cancel();
+    }
+    _rideSubscriptions.clear();
     _paymentViewModel.removeListener(_onPaymentStateChanged);
     super.dispose();
   }

@@ -211,6 +211,20 @@ class MapViewModel extends ChangeNotifier {
     );
   }
 
+  /// Restores a previously-fetched booking route (polyline + pickup/dropoff
+  /// markers) without calling the Directions API again. Used when switching
+  /// between multiple active rides.
+  void showBookingRoute(DirectionsResult result) {
+    _directionsResult = result;
+    _errorMessage = null;
+    _polylines.removeWhere((p) =>
+        p.polylineId == _bookingRouteId || p.polylineId == _liveRouteId);
+    _setBookingRoutePolyline(result.polylinePoints);
+    _addRouteMarkers(result.startLocation, result.endLocation);
+    _moveCameraToRoute(result.polylinePoints);
+    notifyListeners();
+  }
+
   /// Replaces the live driver-route polyline with [points].
   ///
   /// Uses a solid line with round caps so it renders smoothly and doesn't
