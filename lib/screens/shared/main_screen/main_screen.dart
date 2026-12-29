@@ -30,7 +30,14 @@ class _MainScreenState extends State<MainScreen> {
 
   Future<void> _loadUserRole() async {
     final authService = Provider.of<AuthService>(context, listen: false);
-    final role = await authService.getCurrentUserRole();
+    UserRole role;
+    try {
+      role = await authService.getCurrentUserRole();
+    } catch (error) {
+      debugPrint('Failed to load user role: $error');
+      role = UserRole.user;
+    }
+    if (!mounted) return;
     setState(() {
       _userRole = role;
       _isLoading = false;

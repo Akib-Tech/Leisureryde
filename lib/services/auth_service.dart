@@ -32,10 +32,9 @@ class AuthService extends ChangeNotifier {
     }
   }
 
-  Future<UserRole> getCurrentUserRole() async {
-    if (_firebaseAuth.currentUser == null) return UserRole.user;
-    final doc = await _db.collection('users').doc(_firebaseAuth.currentUser!.uid).get();
-    final roleString = doc.data()?['role'] ?? 'user';
+  static const String _kUserRoleKey = 'user_role';
+
+  UserRole _roleFromString(String? roleString) {
     switch (roleString) {
       case 'admin':
         return UserRole.admin;
@@ -43,6 +42,24 @@ class AuthService extends ChangeNotifier {
         return UserRole.driver;
       default:
         return UserRole.user;
+    }
+  }
+
+  Future<UserRole> getCurrentUserRole() async {
+    final user = _firebaseAuth.currentUser;
+    if (user == null) return UserRole.user;
+
+    final prefs = _localStorageService.getPreferences();
+    try {
+      final doc = await _db.collection('users').doc(user.uid).get();
+      final roleString = doc.data()?['role'] as String? ?? 'user';
+      await prefs.setString(_kUserRoleKey, roleString);
+      return _roleFromString(roleString);
+    } catch (error) {
+      // Offline or Firestore failure: fall back to the last known role instead
+      // of leaving the app stuck on the splash screen.
+      debugPrint('Failed to fetch user role: $error');
+      return _roleFromString(prefs.getString(_kUserRoleKey));
     }
   }
 
